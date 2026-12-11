@@ -261,6 +261,24 @@ Merchant side: laptop on `/stamp`. Customer side: phone on Home (PIN visible).
 - [ ] **Discover**: the search box reads "Search businesses" with normal letter spacing. Your own card's pills are the same soft teal and soft gold as the rest. The count line has no "your spots first"
 - [ ] The Done button on the PIN sheet is the same green as the other buttons
 
+## 7f. One gift card code (1.0.8)
+
+One code per card: the code from the sale is the code typed at the counter. Test on Island Cutz only.
+
+- [ ] Issue a $25 card (dashboard or Stampd Business). The issued screen says the code is also what they show to spend
+- [ ] **Before claiming**: type that code on Redeem → "Not claimed yet. Ask them to add it in the Stampd app." and nothing is taken (balance and history unchanged)
+- [ ] Claim it in the app (Rewards → "Have a gift card code?"). Card screen → "Show code to pay with it" → the same XXXX-XXXX code, no countdown
+- [ ] Type it on Redeem (dashes or not, small letters or capitals) → the holder and balance show → take $10 → phone shows $15 left, a push arrives, a stamp lands
+- [ ] Take the last $15 → "card completed". Type the code again → "This card is completed"
+- [ ] Outstanding and history → Cards: Open / Completed / Cancelled. The used card sits under Completed with its code; no delete anywhere
+- [ ] Issue one "by mistake" → Cancel card → it moves to Cancelled with the reason. Its code on Redeem → "This card was cancelled"
+- [ ] A code from another business, or a made-up one → "No gift card at this business matches that code"
+- [ ] **Old app still works**: a phone on 1.0.7 shows the 6-digit changing code → type the six digits on Redeem, tap Look up → works as before
+- [ ] The buyer's view of a card someone else claimed (Rewards → sent) shows no code
+- [ ] Update from 1.0.7 with a gift card already held: the app opens with no crash and the card shows its code
+
+---
+
 ## 8. Sweep before sign-off
 
 - [ ] Visit labels pluralize correctly everywhere ("1 cut", "3 cuts", never "classs")

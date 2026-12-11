@@ -2,9 +2,9 @@ import { Share } from 'react-native';
 import { supabase } from '@/lib/supabase';
 import { useCachedData } from '@/lib/dataCache';
 
-// Gift cards: the shop sells one at the counter, the buyer carries a claim
-// code, the recipient claims it here, and the counter spends from it with a
-// 6-digit code that changes every minute. Stampd only keeps the numbers.
+// Gift cards: the business sells one at the counter and hands over a code.
+// The recipient adds the card here with that code, then shows the same code
+// at the counter to spend from it. Stampd only keeps the numbers.
 
 export type GiftCard = {
   id: string;
@@ -19,6 +19,8 @@ export type GiftCard = {
   balance_cents: number;
   status: 'unclaimed' | 'active' | 'used' | 'void';
   claim_code: string | null; // only while unclaimed
+  /** The same code, for the holder of an active card to show at the counter. Missing on rows cached by an older build. */
+  spend_code?: string | null;
   claimed_at: string | null;
   expires_at: string | null;
   created_at: string;
@@ -69,7 +71,7 @@ export function formatClaimInput(raw: string): string {
   return clean.length > 4 ? `${clean.slice(0, 4)}-${clean.slice(4)}` : clean;
 }
 
-/** The counter code, spaced like a PIN with a G so staff know which box it goes in. */
+/** The old changing counter code. Only shown when a card has no spend_code (older server or cached row). */
 export function giftCodeDisplay(code: string): string {
   return `G ${code.slice(0, 3)} ${code.slice(3)}`;
 }

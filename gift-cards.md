@@ -7,21 +7,29 @@
 
 The merchant creates it, the buyer carries it, the recipient claims it, the counter spends from it.
 
-## Two codes, two jobs
+## One code (changed December 2026)
 
-| | What it is | Where it's used | How many times |
-|---|---|---|---|
-| **Claim code** (`7KQ2-M4RY`) | Made when the card is issued. It *is* the card until someone claims it. | In the app, Rewards → "Have a gift card code?" | Once |
-| **Counter code** (`G 482 193`) | 6 digits, changes every minute, only for that card at that shop. | Typed by staff on the Redeem page with the amount | Every visit |
+Each card has one code (`7KQ2-M4RY`), made when the card is issued. It does both jobs:
 
-Neither code is the customer's PIN. The counter code generator skips any value that is currently a live PIN, and the Redeem page only ever searches gift cards, so a PIN typed there finds nothing.
+1. **Add the card.** In the app, Rewards → "Have a gift card code?". Once.
+2. **Spend from it.** The holder shows the same code on the card screen; staff type it on Redeem with the amount. Every visit.
+
+The card must be added in the app before it can be spent. An unclaimed code typed at the counter answers "Not claimed yet. Ask them to add it in the Stampd app" and takes nothing.
+
+Until everyone is off app 1.0.7, the counter also accepts the old 6-digit code that changed every minute (`gift_card_code`, `gift_code_at`). Server change: `supabase/specials/014_one_code_gift_cards.sql`.
+
+What was given up: the changing code could only come off the holder's phone. The fixed code is known to anyone who saw it (the buyer, whoever has the email). Each use still pushes a notice to the holder and shows the holder's name to staff.
+
+Nothing is deleted on the business side. A fully used card is **Completed**; a card issued by mistake is **Cancelled** (`void`). Both stay in the history, under their own filter.
+
+The code is not the customer's PIN, and the Redeem page only ever searches gift cards, so a PIN typed there finds nothing.
 
 ## Walk-through
 
 1. **At the counter.** Sarah pays Livity $50. Staff open Gift cards → Issue: amount, "For Mary", "From Sarah", a note, expiry (12 months default), optionally Sarah's Stampd PIN. They tick "I've taken $50 from the customer" and issue. The screen shows the claim code with Copy and Share.
 2. **The buyer carries it.** If Sarah's PIN was entered, the card is also in her app under Rewards as "For Mary · not claimed yet" with a Share button. Otherwise staff write the code on the receipt or share it from the counter.
 3. **Mary claims it.** Rewards → Have a gift card code? → type it → "Found it" preview → Add to my gift cards. If she doesn't have Stampd, the share message links to `stampdbahamas.com/gift/CODE`, which shows the code, the steps and the store links. Claiming also creates her membership at the shop.
-4. **Mary spends it.** Opens the card → Show code → staff type the 6 digits and the amount on Redeem. Balance drops, she gets a push and a stamp for the visit. Partial spends just reduce the balance; `used` when it hits zero.
+4. **Mary spends it.** Opens the card → Show code → staff type that same code and the amount on Redeem. Balance drops, she gets a push and a stamp for the visit. Partial spends just reduce the balance; `used` when it hits zero.
 5. **The shop sees it all.** Outstanding & history: outstanding balance (the year-end number), issued and used this month, open cards with Cancel, and the ledger.
 
 ## Rules

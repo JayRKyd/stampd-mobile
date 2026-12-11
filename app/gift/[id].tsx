@@ -11,11 +11,14 @@ import { GiftCard, GiftEvent, saneCard, money, giftCodeDisplay, shareGiftCard } 
 import { Colors, FontFamily, Palette as J, Shadow } from '@/constants/theme';
 
 // One gift card: the balance, what's happened on it, and the button that
-// shows the counter code. The buyer sees the same screen for a card they
-// sent, with Share instead of the code.
+// shows its code for the counter. It's the code the card was added with.
+// The buyer sees the same screen for a card they sent, with Share instead.
 
 function CodeModal({ card, visible, onClose }: { card: GiftCard; visible: boolean; onClose: () => void }) {
   const insets = useSafeAreaInsets();
+  // The card's own code. A row cached by an older build has none, so those
+  // fall back to the changing code until the fresh card arrives.
+  const fixed = typeof card.spend_code === 'string' && card.spend_code ? card.spend_code : null;
   const [code, setCode] = useState<string | null>(null);
   const [secondsLeft, setSecondsLeft] = useState(60);
   const [error, setError] = useState('');
@@ -32,9 +35,8 @@ function CodeModal({ card, visible, onClose }: { card: GiftCard; visible: boolea
     setSecondsLeft(Math.max(1, Number(res.seconds_left) || 60));
   }, [card.id]);
 
-  // New code every minute while the sheet is open
   useEffect(() => {
-    if (!visible) return;
+    if (!visible || fixed) return;
     setCode(null);
     fetchCode();
     const tick = setInterval(() => {
@@ -44,7 +46,7 @@ function CodeModal({ card, visible, onClose }: { card: GiftCard; visible: boolea
       });
     }, 1000);
     return () => clearInterval(tick);
-  }, [visible, fetchCode]);
+  }, [visible, fixed, fetchCode]);
 
   return (
     <Modal visible={visible} animationType="slide" transparent onRequestClose={onClose}>
@@ -69,14 +71,16 @@ function CodeModal({ card, visible, onClose }: { card: GiftCard; visible: boolea
         <View style={s.modalCenter}>
           <View style={s.codeCard}>
             <Text style={s.codeLabel}>GIFT CARD CODE</Text>
-            {code ? (
+            {fixed ? (
+              <Text style={s.codeFixed} numberOfLines={1} adjustsFontSizeToFit>{fixed}</Text>
+            ) : code ? (
               <Text style={s.code}>{giftCodeDisplay(code)}</Text>
             ) : error ? (
               <Text style={s.codeError}>{error}</Text>
             ) : (
               <ActivityIndicator color={J.teal} style={{ marginVertical: 18 }} />
             )}
-            {code && (
+            {!fixed && code && (
               <>
                 <View style={s.timerBar}>
                   <View style={[s.timerFill, { width: `${(secondsLeft / 60) * 100}%` }]} />
@@ -89,7 +93,7 @@ function CodeModal({ card, visible, onClose }: { card: GiftCard; visible: boolea
           </View>
           <View style={s.onlyPill}>
             <View style={s.onlyDot} />
-            <Text style={s.onlyText}>Only works at {card.business_name} · one minute per code</Text>
+            <Text style={s.onlyText}>Only works at {card.business_name}</Text>
           </View>
         </View>
 
@@ -236,7 +240,7 @@ export default function GiftCardScreen() {
             <Ionicons name="key-outline" size={18} color="#fff" />
             <Text style={s.primaryText}>Show code to pay with it</Text>
           </TouchableOpacity>
-          <Text style={s.payHint}>A fresh code every minute. Staff type it at the counter.</Text>
+          <Text style={s.payHint}>Staff type it at the counter, with the amount.</Text>
         </View>
       )}
       </View>
@@ -318,6 +322,7 @@ const s = StyleSheet.create({
   codeCard: { width: '100%', backgroundColor: J.cream, borderRadius: 28, paddingVertical: 28, paddingHorizontal: 24, alignItems: 'center', gap: 14, ...Shadow.md },
   codeLabel: { fontSize: 11, fontFamily: FontFamily.bold, color: J.teal, letterSpacing: 1.2 },
   code: { fontSize: 46, fontFamily: FontFamily.extrabold, color: '#0C2E29', letterSpacing: 4, lineHeight: 52 },
+  codeFixed: { fontSize: 40, fontFamily: FontFamily.extrabold, color: '#0C2E29', letterSpacing: 3, lineHeight: 48 },
   codeError: { fontSize: 14, fontFamily: FontFamily.medium, color: Colors.danger, textAlign: 'center', paddingVertical: 12 },
   timerBar: { width: '100%', height: 6, borderRadius: 3, backgroundColor: 'rgba(0,96,90,0.15)', overflow: 'hidden' },
   timerFill: { height: 6, borderRadius: 3, backgroundColor: J.teal },
