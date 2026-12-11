@@ -338,7 +338,8 @@ export default function HomeScreen() {
     <View style={s.root} ref={rootRef} collapsable={false}>
         {/* ===== Teal header ===== */}
         <View style={[s.header, { paddingTop: insets.top + 10 }]}>
-          {/* Island badge: tap to switch islands */}
+          {/* Island badge and the bell share the top row */}
+          <View style={s.topRow}>
           <TouchableOpacity
             style={s.locationChip}
             onPress={() => setIslandOpen(true)}
@@ -350,10 +351,6 @@ export default function HomeScreen() {
             <Text style={s.locationText}>{islandName}</Text>
             <Ionicons name="chevron-down" size={12} color="rgba(255,255,255,0.8)" style={{ marginLeft: 2 }} />
           </TouchableOpacity>
-
-          {/* Greeting row */}
-          <View style={s.heyRow}>
-            <Text style={s.hey}>Hey {greeting}</Text>
             <TouchableOpacity
               style={s.bellBtn}
               onPress={() => router.navigate('/notifications')}
@@ -365,6 +362,11 @@ export default function HomeScreen() {
               <Ionicons name="notifications-outline" size={20} color="#fff" />
               {newNotifications > 0 && <View style={s.bellDot} />}
             </TouchableOpacity>
+          </View>
+
+          {/* Greeting */}
+          <View style={s.heyRow}>
+            <Text style={s.hey} numberOfLines={1}>Hey {greeting}</Text>
           </View>
 
           {/* A reward that is ready takes the counters' place until it is used */}
@@ -804,8 +806,8 @@ const s = StyleSheet.create({
   // ===== Header =====
   header: { paddingHorizontal: 20, paddingBottom: 22 },
 
+  topRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 },
   locationChip: {
-    alignSelf: 'flex-start',
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
@@ -814,7 +816,6 @@ const s = StyleSheet.create({
     borderRadius: 15,
     borderWidth: 1,
     borderColor: 'rgba(255,255,255,0.4)',
-    marginBottom: 12,
   },
   locationText: { fontSize: 13, fontFamily: FontFamily.semibold, color: '#fff' },
 

@@ -220,6 +220,9 @@ export default function CardDetailScreen() {
     const time = d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
     return `${date} · ${time}`;
   }
+  function day(iso: string) {
+    return new Date(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+  }
 
   // What the card asks for, in words: "1 cut = 1 stamp", "Free Haircut after 7 stamps"
   const tiers = [...(loyalty_cards?.reward_tiers ?? [])].sort((a, b) => a.stamp_threshold - b.stamp_threshold);
@@ -343,10 +346,7 @@ export default function CardDetailScreen() {
             accessibilityHint="Specials and updates, at most one a day. Other shops aren't affected."
           >
             <Ionicons name={isMuted ? 'notifications-off-outline' : 'notifications-outline'} size={17} color="#fff" />
-            <Text style={s.chipText}>Posts</Text>
-            <View style={[s.toggle, !isMuted && s.toggleOn]}>
-              <View style={[s.toggleKnob, !isMuted && s.toggleKnobOn]} />
-            </View>
+            <Text style={s.chipText}>{isMuted ? 'Posts off' : 'Posts on'}</Text>
           </TouchableOpacity>
         </View>
       </LinearGradient>
@@ -380,11 +380,13 @@ export default function CardDetailScreen() {
               <Text style={s.statNum}>{membership.total_stamps_earned}</Text>
               {membership.total_stamps_earned === 1 ? ' stamp' : ' stamps'}
             </Text>
+            <Text style={s.stat}>·</Text>
             <Text style={s.stat}>
               <Text style={s.statNum}>{membership.total_rewards_earned}</Text>
               {membership.total_rewards_earned === 1 ? ' reward' : ' rewards'}
             </Text>
-            <Text style={s.stat}>since <Text style={s.statNum}>{memberSince}</Text></Text>
+            <Text style={s.stat}>·</Text>
+            <Text style={s.stat}>since {memberSince}</Text>
           </View>
 
           {/* The rules of this card, as plain facts */}
@@ -432,31 +434,27 @@ export default function CardDetailScreen() {
                 {/* The gold line sits between two cards: above the card it closed */}
                 {showFilled && (
                   <View style={s.filledRow}>
-                    <View style={s.filledIcon}>
-                      <Ionicons name="gift" size={17} color={CLAIM_INK} />
-                    </View>
-                    <View style={s.eventBody}>
-                      <Text style={s.eventTitle}>Card filled{rewardTitle ? `: ${rewardTitle} earned` : ''}</Text>
-                      <Text style={s.eventSub}>{when(top.created_at)}</Text>
-                    </View>
+                    <Ionicons name="gift-outline" size={17} color={FILLED_INK} />
+                    <Text style={s.filledText} numberOfLines={1}>Card filled{rewardTitle ? `: ${rewardTitle} earned` : ''}</Text>
+                    <Text style={s.filledDate}>{day(top.created_at)}</Text>
                   </View>
                 )}
                 <Text style={s.groupLabel}>{group.label}</Text>
-                {group.items.map(ev => (
-                  <View key={ev.id} style={s.eventRow}>
-                    <View style={[s.eventIcon, { backgroundColor: `${cardColor}15` }]}>
-                      <EventStampIcon size={17} strokeWidth={2} color={cardColor} />
-                    </View>
-                    <View style={s.eventBody}>
-                      <Text style={s.eventTitle}>
+                <View style={s.eventCard}>
+                  {group.items.map((ev, n) => (
+                    <View key={ev.id} style={[s.eventRow, n === group.items.length - 1 && s.eventRowLast]}>
+                      <View style={s.eventIcon}>
+                        <EventStampIcon size={16} strokeWidth={2} color={J.teal} />
+                      </View>
+                      <Text style={s.eventTitle} numberOfLines={1}>
                         {ev.stamp_number <= totalRequired
                           ? `Stamp ${ev.stamp_number} of ${totalRequired}`
                           : `Stamp ${ev.stamp_number}`}
                       </Text>
                       <Text style={s.eventSub}>{when(ev.created_at)}</Text>
                     </View>
-                  </View>
-                ))}
+                  ))}
+                </View>
               </View>
             );
           })}
@@ -483,6 +481,13 @@ export default function CardDetailScreen() {
 }
 
 // ── Styles ───────────────────────────────────────────────────────────────────
+
+// Text on the pale gold "card filled" line
+const FILLED_INK = '#5A4310';
+// The soft lift under a white card on the cream sheet
+const WHITE_CARD_SHADOW = {
+  shadowColor: '#1A2B2A', shadowOpacity: 0.08, shadowRadius: 3, shadowOffset: { width: 0, height: 1 }, elevation: 1,
+} as const;
 
 const s = StyleSheet.create({
   root: { flex: 1, backgroundColor: '#060f14' },
@@ -565,36 +570,24 @@ const s = StyleSheet.create({
   // Shop details and the posts switch, side by side
   chips: { flexDirection: 'row', gap: 10, marginTop: 12 },
   chip: {
-    flex: 1, height: 44, borderRadius: 22,
+    flex: 1, height: 44, borderRadius: 14,
     flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8,
     backgroundColor: 'rgba(255,255,255,0.12)',
   },
   chipText: { fontSize: 13, lineHeight: 17, includeFontPadding: false, fontFamily: FontFamily.bold, color: '#fff' },
-  toggle: {
-    width: 32, height: 18, borderRadius: 9, padding: 2,
-    backgroundColor: 'rgba(255,255,255,0.25)', justifyContent: 'center',
-  },
-  toggleOn: { backgroundColor: '#3FA89B' },
-  toggleKnob: { width: 14, height: 14, borderRadius: 7, backgroundColor: '#fff' },
-  toggleKnobOn: { alignSelf: 'flex-end' },
 
   // Bottom sheet
   sheet: {
-    flexGrow: 1, backgroundColor: '#fff',
-    borderTopLeftRadius: 28, borderTopRightRadius: 28,
+    flexGrow: 1, backgroundColor: J.cream,
+    borderTopLeftRadius: 24, borderTopRightRadius: 24,
     marginTop: -20,
   },
-  sheetScroll: { paddingHorizontal: 24, paddingTop: 16 },
+  sheetScroll: { paddingHorizontal: 16, paddingTop: 20 },
 
-  // Stats
-  statsRow: {
-    flexDirection: 'row', justifyContent: 'space-between',
-    paddingTop: 6, paddingBottom: 16,
-    borderBottomWidth: 1, borderBottomColor: Colors.borderLight,
-    marginBottom: 4,
-  },
+  // Stats: one centred line
+  statsRow: { flexDirection: 'row', justifyContent: 'center', alignItems: 'baseline', gap: 8, marginBottom: 4 },
   stat: { fontSize: 13, fontFamily: FontFamily.medium, color: J.inkSoft },
-  statNum: { fontSize: 15, fontFamily: FontFamily.extrabold, color: J.ink },
+  statNum: { fontSize: 13, fontFamily: FontFamily.extrabold, color: J.ink },
 
   // Success
   successBanner: {
@@ -614,12 +607,13 @@ const s = StyleSheet.create({
   giftSub: { fontSize: 12, fontFamily: FontFamily.regular, color: J.inkSoft, marginTop: 2 },
   // How this card works: label on the left, the fact on the right
   facts: {
-    backgroundColor: J.cream, borderRadius: 18,
-    paddingHorizontal: 16, marginTop: 8, marginBottom: 6,
+    backgroundColor: '#fff', borderRadius: 20,
+    paddingHorizontal: 16, paddingVertical: 4,
+    ...WHITE_CARD_SHADOW,
   },
   factRow: {
     flexDirection: 'row', justifyContent: 'space-between', gap: 16,
-    paddingVertical: 12, borderBottomWidth: 1, borderBottomColor: J.lineSoft,
+    paddingVertical: 12, borderBottomWidth: 1, borderBottomColor: '#EFE8D8',
   },
   factRowLast: { borderBottomWidth: 0 },
   factLabel: { fontSize: 14, fontFamily: FontFamily.regular, color: J.inkSoft },
@@ -628,35 +622,37 @@ const s = StyleSheet.create({
   factValue: { flex: 1, fontSize: 14, fontFamily: FontFamily.bold, color: J.ink, textAlign: 'right' },
 
   // History, grouped by card
-  group: { marginBottom: 6 },
+  group: {},
   groupLabel: {
-    fontSize: 11, fontFamily: FontFamily.extrabold,
-    color: Colors.textMuted, textTransform: 'uppercase', letterSpacing: 1,
-    marginTop: 16, marginBottom: 2,
+    fontSize: 11, fontFamily: FontFamily.bold,
+    color: J.inkSoft, textTransform: 'uppercase', letterSpacing: 1,
+    marginTop: 18, marginBottom: 8,
   },
   groupLabelFirst: { marginTop: 14 },
-  eventRow: {
-    flexDirection: 'row', alignItems: 'center',
-    paddingVertical: 10, gap: 12,
+  eventCard: {
+    backgroundColor: '#fff', borderRadius: 20,
+    paddingHorizontal: 16, paddingVertical: 4,
+    ...WHITE_CARD_SHADOW,
   },
+  eventRow: {
+    flexDirection: 'row', alignItems: 'center', gap: 12,
+    paddingVertical: 11, borderBottomWidth: 1, borderBottomColor: '#EFE8D8',
+  },
+  eventRowLast: { borderBottomWidth: 0 },
   eventIcon: {
-    width: 38, height: 38, borderRadius: 19,
+    width: 32, height: 32, borderRadius: 16, backgroundColor: '#E3EFED',
     alignItems: 'center', justifyContent: 'center', flexShrink: 0,
   },
-  eventBody: { flex: 1, minWidth: 0 },
-  eventTitle: { fontSize: 15, fontFamily: FontFamily.semibold, color: J.ink, marginBottom: 1 },
+  eventTitle: { flex: 1, minWidth: 0, fontSize: 14, fontFamily: FontFamily.bold, color: J.ink },
   eventSub: { fontSize: 12, fontFamily: FontFamily.regular, color: J.inkSoft },
   // The line where a card was filled and a reward earned
   filledRow: {
     flexDirection: 'row', alignItems: 'center', gap: 12,
-    backgroundColor: 'rgba(212,168,67,0.16)', borderRadius: 14,
-    paddingVertical: 10, paddingHorizontal: 10,
-    marginHorizontal: -10, marginTop: 12,
+    backgroundColor: '#F6E9C6', borderRadius: 14,
+    paddingVertical: 11, paddingHorizontal: 16, marginTop: 8,
   },
-  filledIcon: {
-    width: 38, height: 38, borderRadius: 19, backgroundColor: Colors.gold,
-    alignItems: 'center', justifyContent: 'center', flexShrink: 0,
-  },
+  filledText: { flex: 1, minWidth: 0, fontSize: 13, fontFamily: FontFamily.bold, color: FILLED_INK },
+  filledDate: { fontSize: 12, fontFamily: FontFamily.regular, color: FILLED_INK },
 
   // Empty
   emptyWrap: { alignItems: 'center', paddingVertical: 48, gap: 10 },

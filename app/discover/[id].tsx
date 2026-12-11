@@ -14,10 +14,15 @@ import { useSpecialsToday, specialForMerchant } from '@/lib/specials';
 import { TodayAt } from '@/components/TodayAt';
 import { Colors, FontFamily, Palette as J, Spacing, Shadow } from '@/constants/theme';
 import { cardGradient, shadeColor } from '@/lib/cardColor';
-import { earnRule, fillsCard } from '@/lib/visitLabel';
+import { earnRule, visitLabelWord } from '@/lib/visitLabel';
+import { RedeemSheet, type RedeemReward } from '@/components/RedeemSheet';
+import { IconMessageDots, IconRubberStamp, IconTicket } from '@tabler/icons-react-native';
+import { PinSheet } from '@/components/PinSheet';
 import { StampCard } from '@/components/StampCard';
 
 const SCREEN_W = Dimensions.get('window').width;
+// Text and icons on gold
+const CLAIM_INK = '#2A1F04';
 
 type Merchant = {
   id: string;
@@ -50,6 +55,8 @@ type Membership = {
   current_stamps: number;
   total_stamps_earned: number;
   total_rewards_earned: number;
+  /** Missing on data cached by an older version. */
+  created_at?: string | null;
 };
 
 export default function MerchantDetailScreen() {
@@ -62,6 +69,8 @@ export default function MerchantDetailScreen() {
   // The fetcher returns null on any network failure so stale data is kept.
   // Gallery paging dot — declared before any early return so hook order is stable
   const [photoIndex, setPhotoIndex] = useState(0);
+  const [pinVisible, setPinVisible] = useState(false);
+  const [redeeming, setRedeeming] = useState<RedeemReward[] | null>(null);
 
   const { data, isLoading, refresh } = useCachedData<{
     unavailable: 'not_found' | 'inactive' | null;
@@ -69,6 +78,8 @@ export default function MerchantDetailScreen() {
     card: LoyaltyCard | null;
     membership: Membership | null;
     photos: string[];
+    /** Rewards waiting here. Missing on data cached by an older version. */
+    pending?: RedeemReward[];
   }>(`merchant:${id}`, async () => {
     try {
       // getSession reads local storage — getUser() is a network call and
@@ -115,7 +126,7 @@ export default function MerchantDetailScreen() {
 
       const { data: ms, error: msErr } = await supabase
         .from('memberships')
-        .select('id, current_stamps, total_stamps_earned, total_rewards_earned')
+        .select('id, current_stamps, total_stamps_earned, total_rewards_earned, created_at')
         .eq('user_id', user.id)
         .eq('merchant_id', id)
         .maybeSingle();
@@ -129,9 +140,24 @@ export default function MerchantDetailScreen() {
         .eq('merchant_id', id)
         .order('sort_order');
 
+      // Rewards waiting at this business, soonest to expire first. A failed
+      // read just hides the claim strip; the rest of the page still shows.
+      let pending: RedeemReward[] = [];
+      if (ms) {
+        const { data: rw } = await supabase
+          .from('rewards')
+          .select('id, reward_title, created_at, expires_at')
+          .eq('membership_id', ms.id)
+          .eq('status', 'pending')
+          .order('expires_at', { ascending: true })
+          .limit(20);
+        pending = ((rw ?? []) as RedeemReward[]).filter(r => r?.id);
+      }
+
       return {
         unavailable: null, merchant, card: lc ?? null, membership: ms ?? null,
         photos: (ph ?? []).map(p => p.url),
+        pending,
       };
     } catch {
       return null;
@@ -142,6 +168,7 @@ export default function MerchantDetailScreen() {
   const unavailableReason = data?.unavailable ?? null;
   const card = data?.card ?? null;
   const membership = data?.membership ?? null;
+  const pending = (data?.pending ?? []).filter(r => r?.id);
   const { specials: todaySpecials } = useSpecialsToday();
   const todaySpecial = specialForMerchant(todaySpecials, id);
 
@@ -228,6 +255,25 @@ export default function MerchantDetailScreen() {
     }
   }
 
+  // For a card the person holds: the claim strip, the sheets and the totals line
+  const required = card.stamp_count_required;
+  const shownStamps = Math.min(membership?.current_stamps ?? 0, required);
+  const unitWord = /^\s*[$\d]/.test(card.visit_label ?? '') ? null : card.visit_label;
+  const earnedWith = `with ${required} ${visitLabelWord(unitWord, required)}`;
+  const progressLine = `${shownStamps} of ${required} ${visitLabelWord(unitWord, required)} so far.`;
+  const nextStampLine = isMember && shownStamps < required
+    ? `Your next stamp is number ${shownStamps + 1} of ${required}.`
+    : undefined;
+  const firstExpiry = pending[0]?.expires_at
+    ? new Date(pending[0].expires_at).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
+    : null;
+  const claimSub = pending.length > 1
+    ? `${pending.length} rewards ready${firstExpiry ? ` · first expires ${firstExpiry}` : ''}`
+    : `Ready now${firstExpiry ? ` · expires ${firstExpiry}` : ''}`;
+  const memberSince = membership?.created_at
+    ? new Date(membership.created_at).toLocaleDateString('en-US', { month: 'short', year: 'numeric' })
+    : null;
+
   return (
     <View style={s.root}>
       <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingBottom: insets.bottom + 40 }}>
@@ -295,7 +341,7 @@ export default function MerchantDetailScreen() {
             activeOpacity={0.8}
             hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
           >
-            <Ionicons name="chevron-back" size={20} color={J.ink} />
+            <Ionicons name="chevron-back" size={20} color={J.teal} />
           </TouchableOpacity>
         </View>
 
@@ -355,8 +401,9 @@ export default function MerchantDetailScreen() {
           {/* ── Membership / Join ─────────────────────── */}
           {isMember ? (
             <>
-              {/* The live card is the progress display */}
+              {/* Your card, the reward waiting here, and the two ways on */}
               <View style={s.stampCardWrap}>
+                <Text style={s.previewLabel}>YOUR CARD</Text>
                 <StampCard
                   businessName={merchant.business_name}
                   category={merchant.category}
@@ -368,41 +415,70 @@ export default function MerchantDetailScreen() {
                   logoUrl={merchant.logo_url}
                   stampIcon={card.stamp_icon}
                   visitLabel={card.visit_label}
+                  showCount
                   onPress={() => router.replace(`/card/${membership!.id}`)}
                 />
+                {pending.length > 0 && (
+                  <TouchableOpacity style={s.claim} onPress={() => setRedeeming(pending)} activeOpacity={0.85}>
+                    <Ionicons name="gift" size={22} color={CLAIM_INK} />
+                    <View style={s.rowText}>
+                      <Text style={s.claimTitle} numberOfLines={1}>Claim your {pending[0].reward_title}</Text>
+                      <Text style={s.claimSub} numberOfLines={1}>{claimSub}</Text>
+                    </View>
+                    <Ionicons name="chevron-forward" size={18} color={CLAIM_INK} />
+                  </TouchableOpacity>
+                )}
                 {card.reward_description ? (
                   <Text style={s.rewardFootnote}>{card.reward_description}</Text>
                 ) : null}
               </View>
 
-              <View style={s.card}>
-                <View style={s.progressTop}>
-                  <View style={s.memberBadge}>
-                    <Ionicons name="checkmark" size={12} color={Colors.success} />
-                    <Text style={s.memberText}>You're a member</Text>
+              <View style={s.rows}>
+                <TouchableOpacity style={[s.row, s.rowDivider]} onPress={() => setPinVisible(true)} activeOpacity={0.75}>
+                  <View style={s.rowIcon}>
+                    <Ionicons name="key-outline" size={17} color={J.teal} />
                   </View>
-                  <TouchableOpacity
-                    // replace, not push: see the matching Details link on the
-                    // card screen — bouncing between the pair must not stack
-                    onPress={() => router.replace(`/card/${membership!.id}`)}
-                    style={s.viewCardBtn}
-                    activeOpacity={0.7}
-                  >
-                    <Text style={s.viewCardText}>View Card</Text>
-                    <Ionicons name="chevron-forward" size={14} color={J.teal} />
-                  </TouchableOpacity>
-                </View>
-                <View style={s.statsRow}>
-                  <View style={s.stat}>
-                    <Text style={s.statValue}>{membership!.total_stamps_earned}</Text>
-                    <Text style={s.statLabel}>TOTAL STAMPS</Text>
+                  <View style={s.rowText}>
+                    <Text style={s.rowTitle}>Show my PIN</Text>
+                    <Text style={s.rowSub} numberOfLines={1}>Say it when you pay to get your next stamp</Text>
                   </View>
-                  <View style={s.statSep} />
-                  <View style={s.stat}>
-                    <Text style={s.statValue}>{membership!.total_rewards_earned}</Text>
-                    <Text style={s.statLabel}>REWARDS EARNED</Text>
+                  <Ionicons name="chevron-forward" size={16} color={J.inkSoft} />
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={s.row}
+                  // replace, not push: see the matching Details link on the
+                  // card screen — bouncing between the pair must not stack
+                  onPress={() => router.replace(`/card/${membership!.id}`)}
+                  activeOpacity={0.75}
+                >
+                  <View style={s.rowIcon}>
+                    <Ionicons name="card-outline" size={17} color={J.teal} />
                   </View>
-                </View>
+                  <View style={s.rowText}>
+                    <Text style={s.rowTitle}>Open my card</Text>
+                    <Text style={s.rowSub} numberOfLines={1}>Stamp history and how this card works</Text>
+                  </View>
+                  <Ionicons name="chevron-forward" size={16} color={J.inkSoft} />
+                </TouchableOpacity>
+              </View>
+
+              {/* Totals, on one quiet line */}
+              <View style={s.totals}>
+                <Text style={s.total}>
+                  <Text style={s.totalNum}>{membership!.total_stamps_earned}</Text>
+                  {membership!.total_stamps_earned === 1 ? ' stamp' : ' stamps'}
+                </Text>
+                <Text style={s.total}>·</Text>
+                <Text style={s.total}>
+                  <Text style={s.totalNum}>{membership!.total_rewards_earned}</Text>
+                  {membership!.total_rewards_earned === 1 ? ' reward' : ' rewards'}
+                </Text>
+                {memberSince ? (
+                  <>
+                    <Text style={s.total}>·</Text>
+                    <Text style={s.total}>since {memberSince}</Text>
+                  </>
+                ) : null}
               </View>
             </>
           ) : (
@@ -411,11 +487,29 @@ export default function MerchantDetailScreen() {
                 <Text style={s.joinTitle}>
                   Earn {card.reward_title} {isIndividual ? `with ${firstName}` : 'here'}
                 </Text>
-                <Text style={s.joinDesc}>
-                  {isIndividual
-                    ? `Show your Stampd PIN when you pay ${firstName}. Your first stamp joins you automatically — ${fillsCard(card.visit_label, card.stamp_count_required)}.`
-                    : `Show your Stampd PIN to the cashier when you pay. Your first stamp joins you automatically — ${fillsCard(card.visit_label, card.stamp_count_required)}.`}
-                </Text>
+                {/* How it works here, as three steps */}
+                <View style={s.steps}>
+                  <View style={s.step}>
+                    <View style={[s.stepIcon, { backgroundColor: '#E3EFED' }]}>
+                      <IconMessageDots size={18} strokeWidth={2} color={J.teal} />
+                    </View>
+                    <Text style={s.stepText}>
+                      Say your Stampd PIN when you pay
+                    </Text>
+                  </View>
+                  <View style={s.step}>
+                    <View style={[s.stepIcon, { backgroundColor: J.teal }]}>
+                      <IconRubberStamp size={18} strokeWidth={2} color="#fff" />
+                    </View>
+                    <Text style={s.stepText}>Your first stamp adds this card for you</Text>
+                  </View>
+                  <View style={s.step}>
+                    <View style={[s.stepIcon, { backgroundColor: '#F6E9C6' }]}>
+                      <IconTicket size={18} strokeWidth={2} color="#7A5A12" />
+                    </View>
+                    <Text style={s.stepText}>Fill the card, then claim it in Rewards</Text>
+                  </View>
+                </View>
 
                 {/* Deal pills, same language as Discover */}
                 <View style={s.dealRow}>
@@ -429,7 +523,7 @@ export default function MerchantDetailScreen() {
                   </View>
                 </View>
 
-                <TouchableOpacity onPress={() => router.navigate('/(tabs)/')} activeOpacity={0.85} style={s.joinBtn}>
+                <TouchableOpacity onPress={() => setPinVisible(true)} activeOpacity={0.85} style={s.joinBtn}>
                   <Ionicons name="key-outline" size={18} color="#fff" />
                   <Text style={s.joinBtnText}>Show my PIN</Text>
                 </TouchableOpacity>
@@ -446,7 +540,8 @@ export default function MerchantDetailScreen() {
                   currentStamps={0}
                   totalRequired={card.stamp_count_required}
                   rewardTitle={card.reward_title}
-                  onPress={() => router.navigate('/(tabs)/')}
+                  showCount
+                  onPress={() => setPinVisible(true)}
                   cardColor={card.card_color}
                   gradientIndex={id ? id.charCodeAt(0) : 0}
                   logoUrl={merchant.logo_url}
@@ -465,16 +560,26 @@ export default function MerchantDetailScreen() {
             <View style={s.pinReminder}>
               <Ionicons name="bulb-outline" size={16} color={J.teal} style={{ flexShrink: 0, marginTop: 1 }} />
               <Text style={s.pinReminderText}>
-                {'Your PIN is on the '}
+                {'Your PIN is also on the '}
                 <Text style={s.pinReminderLink} onPress={() => router.navigate('/(tabs)/')}>
                   Home tab
                 </Text>
-                {' — show it when you pay to get your first stamp'}
+                {'. Say it when you pay to get your first stamp.'}
               </Text>
             </View>
           )}
         </View>
       </ScrollView>
+      <PinSheet visible={pinVisible} onClose={() => setPinVisible(false)} shopName={merchant.business_name} nextStampLine={nextStampLine} />
+      <RedeemSheet
+        rewards={redeeming}
+        shopName={merchant.business_name}
+        logoUrl={merchant.logo_url}
+        earnedWith={earnedWith}
+        pendingIds={pending.map(r => r.id)}
+        progressLine={progressLine}
+        onClose={() => setRedeeming(null)}
+      />
     </View>
   );
 }
@@ -510,10 +615,10 @@ const s = StyleSheet.create({
   coverBack: {
     position: 'absolute',
     left: 20,
-    width: 38,
-    height: 38,
-    borderRadius: 19,
-    backgroundColor: 'rgba(255,255,255,0.92)',
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: '#fff',
     alignItems: 'center',
     justifyContent: 'center',
     ...Shadow.sm,
@@ -593,45 +698,38 @@ const s = StyleSheet.create({
     ...Shadow.sm,
   },
 
-  // Member section
-  progressTop: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 18,
+  // A card you hold: claim strip, two rows, totals line
+  claim: {
+    flexDirection: 'row', alignItems: 'center', gap: 12,
+    backgroundColor: Colors.gold, borderRadius: 16,
+    paddingHorizontal: 16, paddingVertical: 12, marginTop: 10,
   },
-  memberBadge: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: Colors.successMuted,
-    paddingHorizontal: 12,
-    height: 28,
-    borderRadius: 14,
-    gap: 4,
+  claimTitle: { fontSize: 15, fontFamily: FontFamily.extrabold, color: CLAIM_INK, letterSpacing: -0.2 },
+  claimSub: { fontSize: 12, fontFamily: FontFamily.semibold, color: CLAIM_INK, marginTop: 1 },
+  rows: {
+    backgroundColor: '#fff', borderRadius: 20,
+    paddingHorizontal: 16, paddingVertical: 4, marginBottom: 16,
+    ...Shadow.sm,
   },
-  memberText: { fontSize: 13, fontFamily: FontFamily.bold, color: Colors.success },
-  viewCardBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 2,
-    backgroundColor: 'rgba(0,96,90,0.08)',
-    borderRadius: 14,
-    paddingHorizontal: 12,
-    height: 28,
+  row: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 12 },
+  rowDivider: { borderBottomWidth: 1, borderBottomColor: '#EFE8D8' },
+  rowIcon: {
+    width: 34, height: 34, borderRadius: 17, backgroundColor: '#E3EFED',
+    alignItems: 'center', justifyContent: 'center', flexShrink: 0,
   },
-  viewCardText: { fontSize: 13, fontFamily: FontFamily.bold, color: J.teal },
-  statsRow: { flexDirection: 'row' },
-  stat: { flex: 1, alignItems: 'center', gap: 4 },
-  statValue: { fontSize: 26, fontFamily: FontFamily.extrabold, color: J.ink },
-  statLabel: { fontSize: 10, fontFamily: FontFamily.medium, color: J.inkSoft, letterSpacing: 0.5 },
-  statSep: { width: 1, backgroundColor: J.lineSoft },
+  rowText: { flex: 1, minWidth: 0 },
+  rowTitle: { fontSize: 15, fontFamily: FontFamily.extrabold, color: J.ink, letterSpacing: -0.2 },
+  rowSub: { fontSize: 12, fontFamily: FontFamily.medium, color: J.inkSoft, marginTop: 1 },
+  totals: { flexDirection: 'row', justifyContent: 'center', alignItems: 'baseline', gap: 8, marginBottom: 8 },
+  total: { fontSize: 13, fontFamily: FontFamily.medium, color: J.inkSoft },
+  totalNum: { fontSize: 13, fontFamily: FontFamily.extrabold, color: J.ink },
 
   // Join section
   joinTitle: {
     fontSize: 19,
     fontFamily: FontFamily.extrabold,
     color: J.ink,
-    marginBottom: 6,
+    marginBottom: 14,
     letterSpacing: -0.3,
   },
   joinDesc: {
@@ -642,6 +740,10 @@ const s = StyleSheet.create({
     marginBottom: 14,
   },
   // Wraps: a long reward drops to its own line instead of being squeezed beside the earn rule
+  steps: { gap: 10, marginBottom: 14 },
+  step: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  stepIcon: { width: 34, height: 34, borderRadius: 11, alignItems: 'center', justifyContent: 'center', flexShrink: 0 },
+  stepText: { flex: 1, fontSize: 14, lineHeight: 20, fontFamily: FontFamily.regular, color: J.ink },
   dealRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8, marginBottom: 16 },
   earnPill: {
     borderRadius: 14, paddingHorizontal: 10, paddingVertical: 6,

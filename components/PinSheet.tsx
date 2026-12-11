@@ -127,7 +127,7 @@ const s = StyleSheet.create({
   noteTitle: { fontSize: 14, fontFamily: FontFamily.bold, color: J.ink, marginBottom: 1 },
   noteText: { fontSize: 13, fontFamily: FontFamily.regular, color: J.inkSoft, lineHeight: 19 },
   doneBtn: {
-    height: 52, borderRadius: 26, backgroundColor: J.ink,
+    height: 52, borderRadius: 26, backgroundColor: J.teal,
     alignItems: 'center', justifyContent: 'center', marginTop: 20,
   },
   doneText: { fontSize: 15, fontFamily: FontFamily.bold, color: '#fff' },

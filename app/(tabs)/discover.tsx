@@ -166,7 +166,8 @@ export default function DiscoverScreen() {
           <Ionicons name="search" size={17} color="#9AA5A3" />
           <TextInput
             style={s.searchInput}
-            placeholder="Search businesses or what you need"
+            placeholder="Search businesses"
+            maxFontSizeMultiplier={1.2}
             placeholderTextColor="#9AA5A3"
             value={search}
             onChangeText={setSearch}
@@ -244,7 +245,6 @@ export default function DiscoverScreen() {
             <Text style={s.resultsLabel}>
               {filtered.length} {filtered.length === 1 ? 'business' : 'businesses'}
               {activeCategory === 'All' ? ` in ${islandName}` : activeCategory === YOUR_SPOTS ? ` you collect at in ${islandName}` : ` in ${activeCategory} · ${islandName}`}
-              {hasSpots && activeCategory !== YOUR_SPOTS ? ' · your spots first' : ''}
             </Text>
           )}
 
@@ -504,10 +504,11 @@ const s = StyleSheet.create({
   postedTagOnCover: { position: 'absolute', top: 10, left: 10, zIndex: 2 },
   postedTagInline: { alignSelf: 'flex-start', marginBottom: 4 },
   postedTagText: { fontSize: 10, lineHeight: 13, includeFontPadding: false, fontFamily: FontFamily.extrabold, color: '#0C2E29', letterSpacing: 0.4 },
-  minePill: { backgroundColor: J.teal, borderRadius: 13, paddingHorizontal: 11, paddingVertical: 5 },
-  minePillText: { fontSize: 12, lineHeight: 16, includeFontPadding: false, fontFamily: FontFamily.bold, color: '#fff' },
-  readyPill: { backgroundColor: Colors.gold, borderRadius: 13, paddingHorizontal: 11, paddingVertical: 5 },
-  readyPillText: { fontSize: 12, lineHeight: 16, includeFontPadding: false, fontFamily: FontFamily.extrabold, color: '#2A1F04' },
+  // Your own card and a waiting reward wear the same soft pills as every other card
+  minePill: { height: 26, borderRadius: 13, paddingHorizontal: 10, backgroundColor: 'rgba(0,96,90,0.08)', alignItems: 'center', justifyContent: 'center' },
+  minePillText: { fontSize: 12, fontFamily: FontFamily.semibold, color: J.teal },
+  readyPill: { height: 26, borderRadius: 13, paddingHorizontal: 10, backgroundColor: Colors.goldMuted, alignItems: 'center', justifyContent: 'center' },
+  readyPillText: { fontSize: 12, fontFamily: FontFamily.bold, color: Colors.goldDark },
 
   // On today: a row of posts above the list
   todayBlock: { marginBottom: 16 },

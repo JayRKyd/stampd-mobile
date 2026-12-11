@@ -250,6 +250,17 @@ Merchant side: laptop on `/stamp`. Customer side: phone on Home (PIN visible).
 
 ---
 
+## 7e. Business page and fixes from the first phone pass (1.0.7)
+
+- [ ] **Business page, no card yet**: under "Earn … here" are three icon steps (speech bubble, stamp, ticket), then the two pills. "Show my PIN" opens the PIN sheet on the spot, it does not jump to Home. The card preview shows 0/10
+- [ ] **Business page, a card you hold**: YOUR CARD with the count on it, then two rows (Show my PIN, Open my card), then one centred line of totals. No "You're a member" box
+- [ ] Same page with a reward waiting there: a gold "Claim your …" strip under the card opens the redeem ticket. Have it redeemed at the counter: the ticket stamps Redeemed and the strip goes away
+- [ ] **Card screen**: the lower sheet is cream with white cards. Totals are one centred line. Each card's stamps sit in one white card with the date on the right. "Card filled" is a slim pale-gold strip. The Posts button reads "Posts on" or "Posts off"
+- [ ] **Stamps** on every loyalty card are full size and start from the left, as before 1.0.7
+- [ ] **Home**: the bell is on the top row, across from the island switcher
+- [ ] **Discover**: the search box reads "Search businesses" with normal letter spacing. Your own card's pills are the same soft teal and soft gold as the rest. The count line has no "your spots first"
+- [ ] The Done button on the PIN sheet is the same green as the other buttons
+
 ## 8. Sweep before sign-off
 
 - [ ] Visit labels pluralize correctly everywhere ("1 cut", "3 cuts", never "classs")
