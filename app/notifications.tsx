@@ -1,14 +1,15 @@
-import {
-  View, Text, StyleSheet, ScrollView, TouchableOpacity, ActivityIndicator,
-} from 'react-native';
+import { useCallback, useRef } from 'react';
+import { View, Text, StyleSheet, ScrollView, TouchableOpacity, ActivityIndicator } from 'react-native';
 import { Image } from 'expo-image';
-import { useRouter } from 'expo-router';
+import { useRouter, useFocusEffect } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { supabase } from '@/lib/supabase';
 import { useCachedData } from '@/lib/dataCache';
-import { Colors, FontFamily, Palette as J, Shadow } from '@/constants/theme';
 import { timeAgo } from '@/lib/timeAgo';
+import { useLastSeen, markNotificationsSeen } from '@/lib/notificationsSeen';
+import { PushOffCard, usePushPermission } from '@/components/PushOffCard';
+import { Colors, FontFamily, Palette as J, Shadow } from '@/constants/theme';
 
 type NotificationRow = {
   id: string;
@@ -16,17 +17,24 @@ type NotificationRow = {
   title: string;
   body: string;
   sent_at: string;
+  merchant_id?: string | null;
   merchants: { business_name: string; logo_url: string | null } | null;
+};
+
+type NotificationsData = {
+  rows: NotificationRow[];
+  // merchant id → the person's card at that shop, for opening it from a row
+  cardByMerchant: Record<string, string>;
 };
 
 // Small type badge on the merchant avatar — the avatar carries identity,
 // the badge carries what happened.
-function badgeForType(type: string): { icon: React.ComponentProps<typeof Ionicons>['name']; bg: string } {
-  if (type === 'stamp_received') return { icon: 'checkmark', bg: J.teal };
-  if (type === 'reward_earned') return { icon: 'gift', bg: Colors.goldDark };
-  if (type === 'reward_redeemed') return { icon: 'ribbon', bg: Colors.goldDark };
-  if (type === 'lapsed_reminder') return { icon: 'heart', bg: J.inkSoft };
-  return { icon: 'notifications', bg: J.teal };
+function badgeForType(type: string): { icon: React.ComponentProps<typeof Ionicons>['name']; bg: string; fg: string } {
+  if (type === 'stamp_received') return { icon: 'checkmark', bg: J.teal, fg: '#fff' };
+  if (type === 'reward_earned') return { icon: 'gift', bg: Colors.gold, fg: '#2A1F04' };
+  if (type === 'reward_redeemed') return { icon: 'ribbon', bg: Colors.gold, fg: '#2A1F04' };
+  if (type === 'lapsed_reminder') return { icon: 'heart', bg: J.giftRed, fg: '#fff' };
+  return { icon: 'megaphone', bg: J.ink, fg: '#fff' };
 }
 
 function dateGroup(iso: string): string {
@@ -50,25 +58,65 @@ function initialsOf(name: string) {
 export default function NotificationsScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
+  const pushGranted = usePushPermission();
 
-  const { data: rows, isLoading } = useCachedData('notifications', async () => {
-    const { data: { user } } = await supabase.auth.getUser();
-    if (!user) return null;
+  // What was new when this screen opened stays marked while the person reads.
+  // The "seen" time moves forward only when they leave, or tap Mark all read.
+  const seen = useLastSeen();
+  const seenAtOpen = useRef<number | null>(null);
+  if (seenAtOpen.current == null && seen != null) seenAtOpen.current = seen;
+  useFocusEffect(useCallback(() => () => { markNotificationsSeen(); }, []));
 
-    const { data } = await supabase
-      .from('notifications')
-      .select('id, type, title, body, sent_at, merchants (business_name, logo_url)')
-      .eq('user_id', user.id)
-      .order('sent_at', { ascending: false })
-      .limit(50);
+  // Older versions of the app cached a bare array under this key
+  const { data, isLoading } = useCachedData<NotificationsData | NotificationRow[]>('notifications', async () => {
+    try {
+      const { data: { session } } = await supabase.auth.getSession();
+      const user = session?.user;
+      if (!user) return null;
 
-    return (((data as unknown) as NotificationRow[]) ?? []).map(r => ({
-      ...r,
-      merchants: Array.isArray(r.merchants) ? r.merchants[0] ?? null : r.merchants,
-    }));
+      const [{ data: rows }, { data: ms }] = await Promise.all([
+        supabase
+          .from('notifications')
+          .select('id, type, title, body, sent_at, merchant_id, merchants (business_name, logo_url)')
+          .eq('user_id', user.id)
+          .order('sent_at', { ascending: false })
+          .limit(50),
+        supabase.from('memberships').select('id, merchant_id').eq('user_id', user.id),
+      ]);
+
+      const cardByMerchant: Record<string, string> = {};
+      for (const m of ((ms as any[]) ?? [])) {
+        if (m?.merchant_id && m?.id) cardByMerchant[m.merchant_id] = m.id;
+      }
+      return {
+        rows: (((rows as unknown) as NotificationRow[]) ?? []).map(r => ({
+          ...r,
+          merchants: Array.isArray(r.merchants) ? r.merchants[0] ?? null : r.merchants,
+        })),
+        cardByMerchant,
+      };
+    } catch {
+      return null;
+    }
   });
 
-  const items = rows ?? [];
+  const items: NotificationRow[] = Array.isArray(data) ? data : (data?.rows ?? []);
+  const cardByMerchant = Array.isArray(data) ? {} : (data?.cardByMerchant ?? {});
+
+  const cutoff = seenAtOpen.current;
+  const isNew = (row: NotificationRow) =>
+    cutoff != null && seen != null && seen <= cutoff && new Date(row.sent_at).getTime() > cutoff;
+  const newCount = items.filter(isNew).length;
+
+  // Where a row leads: a reward goes to Rewards, anything else from a shop
+  // goes to the person's card there, or the shop page if they hold no card
+  function targetFor(row: NotificationRow): string | null {
+    if (row.type === 'reward_earned') return '/(tabs)/rewards';
+    const cardId = row.merchant_id ? cardByMerchant[row.merchant_id] : undefined;
+    if (cardId) return `/card/${cardId}`;
+    if (row.merchant_id) return `/discover/${row.merchant_id}`;
+    return null;
+  }
 
   // Ordered date groups (rows arrive newest-first)
   const groups: { label: string; items: NotificationRow[] }[] = [];
@@ -81,113 +129,139 @@ export default function NotificationsScreen() {
 
   return (
     <View style={s.root}>
-      {/* Top bar */}
-      <View style={[s.topBar, { paddingTop: insets.top + 10 }]}>
+      {/* Teal header, like the other screens */}
+      <View style={[s.header, { paddingTop: insets.top + 12 }]}>
         <TouchableOpacity
           onPress={() => router.back()}
           style={s.backBtn}
           activeOpacity={0.7}
           hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+          accessibilityRole="button"
+          accessibilityLabel="Back"
         >
-          <Ionicons name="chevron-back" size={20} color={J.teal} />
+          <Ionicons name="chevron-back" size={20} color={J.ink} />
         </TouchableOpacity>
-        <Text style={s.topBarTitle}>Notifications</Text>
-        <View style={s.topBarSpacer} />
+        <View style={{ flex: 1, minWidth: 0 }}>
+          <Text style={s.headerTitle}>Notifications</Text>
+          <Text style={s.headerEyebrow}>{newCount > 0 ? `${newCount} NEW` : 'ALL CAUGHT UP'}</Text>
+        </View>
+        {newCount > 0 && (
+          <TouchableOpacity style={s.markBtn} onPress={() => markNotificationsSeen()} activeOpacity={0.8}>
+            <Text style={s.markBtnText}>Mark all read</Text>
+          </TouchableOpacity>
+        )}
       </View>
 
-      <ScrollView
-        contentContainerStyle={[s.content, { paddingBottom: insets.bottom + 40 }]}
-        showsVerticalScrollIndicator={false}
-      >
-        {isLoading && items.length === 0 ? (
-          <ActivityIndicator color={J.teal} style={{ marginTop: 48 }} />
-        ) : items.length === 0 ? (
-          <View style={s.empty}>
-            <View style={s.emptyIcon}>
-              <Ionicons name="notifications-outline" size={28} color={J.teal} />
-            </View>
-            <Text style={s.emptyTitle}>No notifications yet</Text>
-            <Text style={s.emptyBody}>
-              You'll hear from us when a merchant stamps you or a reward unlocks.
-            </Text>
-          </View>
-        ) : (
-          groups.map(group => (
-            <View key={group.label} style={s.group}>
-              <Text style={s.groupLabel}>{group.label.toUpperCase()}</Text>
-              <View style={s.groupCard}>
-                {group.items.map((row, i) => {
-                  const badge = badgeForType(row.type);
-                  const merchant = row.merchants;
-                  return (
-                    <View
-                      key={row.id}
-                      style={[s.row, i !== group.items.length - 1 && s.rowBorder]}
-                    >
-                      {/* Merchant avatar + type badge */}
-                      <View style={s.avatarWrap}>
-                        <View style={s.avatar}>
-                          {merchant?.logo_url ? (
-                            <Image source={{ uri: merchant.logo_url }} style={s.avatarImg} contentFit="contain" transition={150} cachePolicy="memory-disk" />
-                          ) : merchant?.business_name ? (
-                            <Text style={s.avatarInitials}>{initialsOf(merchant.business_name)}</Text>
-                          ) : (
-                            <Ionicons name="sparkles" size={16} color={J.teal} />
-                          )}
-                        </View>
-                        <View style={[s.badge, { backgroundColor: badge.bg }]}>
-                          <Ionicons name={badge.icon} size={9} color="#fff" />
-                        </View>
-                      </View>
+      <View style={s.sheet}>
+        <ScrollView
+          contentContainerStyle={[s.content, { paddingBottom: insets.bottom + 40 }]}
+          showsVerticalScrollIndicator={false}
+        >
+          {/* With push off, these only arrive when the app is opened */}
+          {pushGranted === false && (
+            <PushOffCard text="Push is off, so these only show when you open the app." style={{ marginBottom: 16 }} />
+          )}
 
-                      {/* Text */}
-                      <View style={s.body}>
-                        <View style={s.titleRow}>
-                          <Text style={s.rowTitle} numberOfLines={1}>{row.title}</Text>
-                          <Text style={s.rowTime}>{timeAgo(row.sent_at)}</Text>
-                        </View>
-                        <Text style={s.rowBody} numberOfLines={2}>{row.body}</Text>
-                      </View>
-                    </View>
-                  );
-                })}
+          {isLoading && items.length === 0 ? (
+            <ActivityIndicator color={J.teal} style={{ marginTop: 48 }} />
+          ) : items.length === 0 ? (
+            <View style={s.empty}>
+              <View style={s.emptyIcon}>
+                <Ionicons name="notifications-outline" size={28} color={J.teal} />
               </View>
+              <Text style={s.emptyTitle}>No notifications yet</Text>
+              <Text style={s.emptyBody}>
+                You'll hear from us when a shop stamps you or a reward unlocks.
+              </Text>
+              <TouchableOpacity
+                style={s.emptyBtn}
+                onPress={() => router.navigate('/(tabs)/discover')}
+                activeOpacity={0.85}
+              >
+                <Text style={s.emptyBtnText}>Find shops near you</Text>
+                <Ionicons name="arrow-forward" size={15} color="#fff" />
+              </TouchableOpacity>
             </View>
-          ))
-        )}
-      </ScrollView>
+          ) : (
+            groups.map(group => (
+              <View key={group.label} style={s.group}>
+                <Text style={s.groupLabel}>{group.label.toUpperCase()}</Text>
+                <View style={s.groupCard}>
+                  {group.items.map((row, i) => {
+                    const badge = badgeForType(row.type);
+                    const merchant = row.merchants;
+                    const fresh = isNew(row);
+                    const target = targetFor(row);
+                    const Row: any = target ? TouchableOpacity : View;
+                    return (
+                      <Row
+                        key={row.id}
+                        style={[s.row, fresh && s.rowNew, i !== group.items.length - 1 && s.rowBorder]}
+                        {...(target ? { onPress: () => router.navigate(target as any), activeOpacity: 0.75 } : {})}
+                      >
+                        {/* Merchant avatar + type badge */}
+                        <View style={s.avatarWrap}>
+                          <View style={s.avatar}>
+                            {merchant?.logo_url ? (
+                              <Image source={{ uri: merchant.logo_url }} style={s.avatarImg} contentFit="contain" transition={150} cachePolicy="memory-disk" />
+                            ) : merchant?.business_name ? (
+                              <Text style={s.avatarInitials}>{initialsOf(merchant.business_name)}</Text>
+                            ) : (
+                              <Ionicons name="sparkles" size={16} color={J.teal} />
+                            )}
+                          </View>
+                          <View style={[s.badge, { backgroundColor: badge.bg }]}>
+                            <Ionicons name={badge.icon} size={9} color={badge.fg} />
+                          </View>
+                        </View>
+
+                        {/* Text */}
+                        <View style={s.body}>
+                          <View style={s.titleRow}>
+                            <Text style={[s.rowTitle, fresh && s.rowTitleNew]} numberOfLines={1}>{row.title}</Text>
+                            <Text style={s.rowTime}>{timeAgo(row.sent_at)}</Text>
+                          </View>
+                          <Text style={s.rowBody} numberOfLines={2}>{row.body}</Text>
+                        </View>
+                        {fresh && <View style={s.newDot} />}
+                      </Row>
+                    );
+                  })}
+                </View>
+              </View>
+            ))
+          )}
+        </ScrollView>
+      </View>
     </View>
   );
 }
 
 const s = StyleSheet.create({
-  root: { flex: 1, backgroundColor: J.cream },
+  root: { flex: 1, backgroundColor: J.teal },
 
-  topBar: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: 20,
-    paddingBottom: 14,
+  header: {
+    flexDirection: 'row', alignItems: 'center', gap: 12,
+    backgroundColor: J.teal, paddingHorizontal: 20, paddingBottom: 20,
   },
   backBtn: {
-    width: 38,
-    height: 38,
-    borderRadius: 19,
-    backgroundColor: '#fff',
-    alignItems: 'center',
-    justifyContent: 'center',
-    ...Shadow.sm,
+    width: 36, height: 36, borderRadius: 18, backgroundColor: J.cream,
+    alignItems: 'center', justifyContent: 'center',
   },
-  topBarTitle: {
-    flex: 1,
-    textAlign: 'center',
-    fontSize: 16,
-    fontFamily: FontFamily.bold,
-    color: J.ink,
+  headerTitle: { fontSize: 20, fontFamily: FontFamily.extrabold, color: '#fff', letterSpacing: -0.3 },
+  headerEyebrow: { fontSize: 11, fontFamily: FontFamily.bold, color: 'rgba(255,255,255,0.7)', letterSpacing: 0.8, marginTop: 1 },
+  markBtn: {
+    height: 30, borderRadius: 15, paddingHorizontal: 12,
+    backgroundColor: 'rgba(255,255,255,0.14)',
+    alignItems: 'center', justifyContent: 'center',
   },
-  topBarSpacer: { width: 38 },
+  markBtnText: { fontSize: 12, lineHeight: 16, includeFontPadding: false, fontFamily: FontFamily.bold, color: '#fff' },
 
-  content: { paddingHorizontal: 20, paddingTop: 8 },
+  sheet: {
+    flex: 1, backgroundColor: J.cream,
+    borderTopLeftRadius: 24, borderTopRightRadius: 24, overflow: 'hidden',
+  },
+  content: { paddingHorizontal: 20, paddingTop: 18 },
 
   group: { marginBottom: 20 },
   groupLabel: {
@@ -209,16 +283,19 @@ const s = StyleSheet.create({
     flexDirection: 'row',
     gap: 12,
     padding: 14,
-    alignItems: 'flex-start',
+    alignItems: 'center',
   },
   rowBorder: { borderBottomWidth: 1, borderBottomColor: J.lineSoft },
+  // New since the last look: a warm tint and a dot
+  rowNew: { backgroundColor: '#FBF4DF' },
+  newDot: { width: 8, height: 8, borderRadius: 4, backgroundColor: J.teal, flexShrink: 0 },
 
   avatarWrap: { position: 'relative', flexShrink: 0 },
   avatar: {
     width: 42,
     height: 42,
     borderRadius: 12,
-    backgroundColor: 'rgba(0,96,90,0.06)',
+    backgroundColor: '#fff',
     borderWidth: 1,
     borderColor: 'rgba(0,0,0,0.06)',
     alignItems: 'center',
@@ -240,7 +317,7 @@ const s = StyleSheet.create({
     justifyContent: 'center',
   },
 
-  body: { flex: 1 },
+  body: { flex: 1, minWidth: 0 },
   titleRow: {
     flexDirection: 'row',
     alignItems: 'baseline',
@@ -253,11 +330,11 @@ const s = StyleSheet.create({
     fontFamily: FontFamily.semibold,
     color: J.ink,
   },
+  rowTitleNew: { fontFamily: FontFamily.extrabold },
   rowTime: {
     fontSize: 11,
     fontFamily: FontFamily.medium,
     color: J.inkSoft,
-    opacity: 0.8,
     flexShrink: 0,
   },
   rowBody: {
@@ -288,4 +365,9 @@ const s = StyleSheet.create({
     lineHeight: 19,
     maxWidth: 260,
   },
+  emptyBtn: {
+    flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 10,
+    backgroundColor: J.teal, paddingHorizontal: 20, paddingVertical: 12, borderRadius: 22,
+  },
+  emptyBtnText: { fontSize: 14, fontFamily: FontFamily.bold, color: '#fff' },
 });

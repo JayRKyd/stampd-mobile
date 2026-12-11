@@ -2,8 +2,11 @@ import { View, Text, StyleSheet, ScrollView, TouchableOpacity, Dimensions, Activ
 import { useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
-import { FontFamily, Palette as J } from '@/constants/theme';
-import { useSpecialsToday } from '@/lib/specials';
+import { Image } from 'expo-image';
+import { supabase } from '@/lib/supabase';
+import { useCachedData } from '@/lib/dataCache';
+import { Colors, FontFamily, Palette as J, Shadow } from '@/constants/theme';
+import { useSpecialsToday, postedWhen, initials } from '@/lib/specials';
 import { useIsland } from '@/lib/island';
 import { SpecialTile } from '@/components/SpecialTile';
 
@@ -11,12 +14,37 @@ import { SpecialTile } from '@/components/SpecialTile';
 
 const GAP = 12;
 const TILE_W = Math.floor((Dimensions.get('window').width - 40 - GAP) / 2);
+// The flyer beside the words on a wide card
+const WIDE_TILE_W = 116;
+
+// The person's card at a shop: for "Your card 1 of 10" on a post that earns a stamp
+type MyCard = { id: string; stamps: number; required: number };
 
 export default function TodayScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const { specials, mine, others, isLoading } = useSpecialsToday();
   const { islandName } = useIsland();
+
+  const { data: myCards } = useCachedData<Record<string, MyCard>>('today-cards', async () => {
+    try {
+      const { data: { session } } = await supabase.auth.getSession();
+      const user = session?.user;
+      if (!user) return null;
+      const { data } = await supabase
+        .from('memberships')
+        .select('id, merchant_id, current_stamps, loyalty_cards (stamp_count_required)')
+        .eq('user_id', user.id);
+      const map: Record<string, MyCard> = {};
+      for (const m of ((data as any[]) ?? [])) {
+        if (!m?.merchant_id || !m?.id) continue;
+        map[m.merchant_id] = { id: m.id, stamps: m.current_stamps ?? 0, required: m.loyalty_cards?.stamp_count_required ?? 0 };
+      }
+      return map;
+    } catch {
+      return null;
+    }
+  });
 
   const dateLine = new Date().toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' }).toUpperCase();
 
@@ -52,9 +80,47 @@ export default function TodayScreen() {
             {mine.length > 0 && (
               <>
                 <Text style={s.label}>YOUR SPOTS</Text>
-                <View style={s.grid}>
-                  {mine.map(sp => <SpecialTile key={sp.id} special={sp} width={TILE_W} onPress={() => router.push(`/special/${sp.id}`)} />)}
-                </View>
+                {/* A post from a shop you collect at gets a wide card: the
+                    flyer, then who posted it and what it means for your card */}
+                {mine.map(sp => {
+                  const open = () => router.push(`/special/${sp.id}`);
+                  const card = myCards?.[sp.merchant_id];
+                  return (
+                    <TouchableOpacity key={sp.id} style={s.wide} onPress={open} activeOpacity={0.9}>
+                      <SpecialTile special={sp} width={WIDE_TILE_W} onPress={open} />
+                      <View style={s.wideBody}>
+                        <View style={s.wideShop}>
+                          <View style={s.wideLogo}>
+                            {sp.logo_url ? (
+                              <Image source={{ uri: sp.logo_url }} style={s.wideLogoImg} contentFit="contain" cachePolicy="memory-disk" />
+                            ) : (
+                              <Text style={[s.wideLogoInitials, { color: sp.card_color }]}>{initials(sp.business_name)}</Text>
+                            )}
+                          </View>
+                          <Text style={s.wideName} numberOfLines={1}>{sp.business_name}</Text>
+                        </View>
+                        {/* The line is already on a text-only flyer; say it here only beside a picture */}
+                        {sp.image_url ? <Text style={s.wideText} numberOfLines={3}>{sp.text}</Text> : null}
+                        <Text style={s.wideWhen}>{postedWhen(sp)}</Text>
+                        {sp.earns_stamp && (
+                          <View style={s.widePills}>
+                            <View style={s.earnPill}><Text style={s.earnPillText}>Earns a stamp</Text></View>
+                            {card && card.required > 0 && (
+                              <View style={s.cardPill}>
+                                <Text style={s.cardPillText}>Your card {Math.min(card.stamps, card.required)} of {card.required}</Text>
+                              </View>
+                            )}
+                          </View>
+                        )}
+                        <View style={{ flex: 1 }} />
+                        <View style={s.wideLink}>
+                          <Text style={s.wideLinkText}>Open the post</Text>
+                          <Ionicons name="chevron-forward" size={14} color={J.teal} />
+                        </View>
+                      </View>
+                    </TouchableOpacity>
+                  );
+                })}
               </>
             )}
             {others.length > 0 && (
@@ -81,6 +147,28 @@ const s = StyleSheet.create({
   sheet: { flex: 1, backgroundColor: J.cream, borderTopLeftRadius: 24, borderTopRightRadius: 24, paddingHorizontal: 20, paddingTop: 18 },
   label: { fontSize: 11, fontFamily: FontFamily.semibold, color: J.inkSoft, letterSpacing: 0.8, marginBottom: 10 },
   grid: { flexDirection: 'row', flexWrap: 'wrap', gap: GAP },
+  wide: {
+    flexDirection: 'row', gap: 14, backgroundColor: '#fff', borderRadius: 20, padding: 12, marginBottom: 12,
+    borderWidth: 1.5, borderColor: 'rgba(0,96,90,0.28)', ...Shadow.sm,
+  },
+  wideBody: { flex: 1, minWidth: 0, gap: 6 },
+  wideShop: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  wideLogo: {
+    width: 26, height: 26, borderRadius: 7, backgroundColor: J.cream,
+    alignItems: 'center', justifyContent: 'center', overflow: 'hidden',
+  },
+  wideLogoImg: { width: '100%', height: '100%' },
+  wideLogoInitials: { fontSize: 10, fontFamily: FontFamily.extrabold },
+  wideName: { flex: 1, fontSize: 14, fontFamily: FontFamily.extrabold, color: J.ink },
+  wideText: { fontSize: 13, fontFamily: FontFamily.regular, color: J.inkSoft, lineHeight: 18 },
+  wideWhen: { fontSize: 12, fontFamily: FontFamily.medium, color: J.inkSoft },
+  widePills: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
+  earnPill: { backgroundColor: 'rgba(0,96,90,0.08)', borderRadius: 12, paddingHorizontal: 9, paddingVertical: 4 },
+  earnPillText: { fontSize: 11, lineHeight: 14, includeFontPadding: false, fontFamily: FontFamily.bold, color: J.teal },
+  cardPill: { backgroundColor: Colors.goldMuted, borderRadius: 12, paddingHorizontal: 9, paddingVertical: 4 },
+  cardPillText: { fontSize: 11, lineHeight: 14, includeFontPadding: false, fontFamily: FontFamily.bold, color: Colors.goldDark },
+  wideLink: { flexDirection: 'row', alignItems: 'center', gap: 2 },
+  wideLinkText: { fontSize: 13, fontFamily: FontFamily.bold, color: J.teal },
   empty: { backgroundColor: '#fff', borderRadius: 20, padding: 28, alignItems: 'center', marginTop: 8 },
   emptyIcon: {
     width: 64, height: 64, borderRadius: 18, backgroundColor: 'rgba(0,96,90,0.08)',

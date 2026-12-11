@@ -1,19 +1,35 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState } from 'react';
 import {
   View, Text, StyleSheet, ScrollView, TouchableOpacity,
-  Modal, TextInput, KeyboardAvoidingView, Platform, AppState, Linking,
+  Modal, TextInput, KeyboardAvoidingView, Platform, Linking,
 } from 'react-native';
-import { useRouter, useFocusEffect } from 'expo-router';
+import { Image } from 'expo-image';
+import Constants from 'expo-constants';
+import { useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
-import * as Notifications from 'expo-notifications';
 import { supabase } from '@/lib/supabase';
 import { nameProfanityError } from '@/lib/profanity';
 import { requestTourReplay } from '@/lib/tour';
-import { registerPushToken } from '@/lib/pushNotifications';
 import { useCachedData } from '@/lib/dataCache';
 import { Colors, FontFamily, Palette as J, Shadow } from '@/constants/theme';
-import { PinCard } from '@/components/PinCard';
+import { cardGradient } from '@/lib/cardColor';
+import { useIsland } from '@/lib/island';
+import { IslandPicker } from '@/components/IslandPicker';
+import { PinSheet } from '@/components/PinSheet';
+import { PushOffCard, usePushPermission } from '@/components/PushOffCard';
+import { useNewNotificationCount } from '@/lib/notificationsSeen';
+
+// A shop the person collects at, for the Your spots row
+type Spot = {
+  id: string;
+  name: string;
+  logo_url: string | null;
+  color: string;
+  stamps: number;
+  required: number;
+  ready: number;
+};
 
 // App Store Connect > App Information > Apple ID (numeric).
 const APP_STORE_ID = '6791025505';
@@ -29,39 +45,57 @@ export default function ProfileScreen() {
   const [deleteVisible, setDeleteVisible] = useState(false);
   const [deleteLoading, setDeleteLoading] = useState(false);
   const [deleteError, setDeleteError] = useState('');
-  const [pushGranted, setPushGranted] = useState<boolean | null>(null);
-
-  // iOS shows the permission prompt exactly once — after that, users who
-  // denied (or toggled off) can only re-enable in Settings. Surface that
-  // state here with a direct link, and register the token the moment they
-  // come back with it granted.
-  const checkPushPermission = useCallback(async () => {
-    try {
-      const { status } = await Notifications.getPermissionsAsync();
-      setPushGranted(status === 'granted');
-      if (status === 'granted') registerPushToken().catch(() => {});
-    } catch {
-      // leave state unknown — never block the profile screen on this
-    }
-  }, []);
-
-  useFocusEffect(useCallback(() => { checkPushPermission(); }, [checkPushPermission]));
-
-  useEffect(() => {
-    const sub = AppState.addEventListener('change', (state) => {
-      if (state === 'active') checkPushPermission();
-    });
-    return () => sub.remove();
-  }, [checkPushPermission]);
+  const [pinVisible, setPinVisible] = useState(false);
+  const [islandOpen, setIslandOpen] = useState(false);
+  const { islandName } = useIsland();
+  const pushGranted = usePushPermission();
+  const newNotifications = useNewNotificationCount();
 
   const { data: profData, refresh } = useCachedData('profile', async () => {
     const { data: { user } } = await supabase.auth.getUser();
     if (!user) return null;
-    const { data } = await supabase.from('users').select('*').eq('id', user.id).single();
-    return { profile: data, email: user.email ?? '' };
+    const [{ data }, { data: ms }, { data: rw }] = await Promise.all([
+      supabase.from('users').select('*').eq('id', user.id).single(),
+      supabase
+        .from('memberships')
+        .select('id, current_stamps, total_stamps_earned, total_rewards_earned, last_stamp_at, merchants (business_name, logo_url), loyalty_cards (stamp_count_required, card_color)')
+        .eq('user_id', user.id)
+        .order('last_stamp_at', { ascending: false }),
+      supabase.from('rewards').select('membership_id').eq('user_id', user.id).eq('status', 'pending'),
+    ]);
+
+    // Rewards waiting at each shop. If either read fails the profile still
+    // shows, with an empty Your spots row.
+    const readyAt: Record<string, number> = {};
+    for (const r of ((rw ?? []) as any[])) {
+      if (r?.membership_id) readyAt[r.membership_id] = (readyAt[r.membership_id] ?? 0) + 1;
+    }
+    const cards = ((ms ?? []) as any[]).filter(m => m?.merchants);
+    const spots: Spot[] = cards.map((m, i) => ({
+      id: m.id,
+      name: m.merchants?.business_name ?? 'A shop',
+      logo_url: m.merchants?.logo_url ?? null,
+      color: cardGradient(m.loyalty_cards?.card_color, i)[0],
+      stamps: m.current_stamps ?? 0,
+      required: m.loyalty_cards?.stamp_count_required ?? 0,
+      ready: readyAt[m.id] ?? 0,
+    }));
+    return {
+      profile: data,
+      email: user.email ?? '',
+      spots,
+      totals: {
+        stamps: cards.reduce((n, m) => n + (m.total_stamps_earned ?? 0), 0),
+        cards: cards.length,
+        rewards: cards.reduce((n, m) => n + (m.total_rewards_earned ?? 0), 0),
+      },
+    };
   });
   const profile = profData?.profile ?? null;
   const email = profData?.email ?? '';
+  // Both are missing from data cached by an older version of the app
+  const spots: Spot[] = (profData?.spots ?? []).filter(sp => sp?.id);
+  const totals = profData?.totals ?? null;
 
   function openNameEdit() {
     setEditFirst(profile?.first_name ?? '');
@@ -126,7 +160,7 @@ export default function ProfileScreen() {
       `Describe what happened:\n\n\n` +
       `------------------------------\n` +
       `Please leave the details below to help us fix it:\n` +
-      `App: Stampd v1.0.2 (${Platform.OS} ${Platform.Version})\n` +
+      `App: Stampd v${Constants.expoConfig?.version ?? '?'} (${Platform.OS} ${Platform.Version})\n` +
       (email ? `Account: ${email}\n` : '');
     const url = `mailto:infoteam@ryknotechsolutions.com?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
     Linking.openURL(url).catch(() => {});
@@ -161,30 +195,35 @@ export default function ProfileScreen() {
     await supabase.auth.signOut();
   }
 
-  const formattedPin = profile?.personal_pin
-    ? `${profile.personal_pin.slice(0, 3)} ${profile.personal_pin.slice(3)}`
-    : '--- ---';
-
   const memberSince = profile?.created_at
-    ? new Date(profile.created_at).toLocaleDateString('en-US', { month: 'long', year: 'numeric' })
-    : '—';
-
-  const firstDisplay = profile?.first_name?.trim() || 'Not set';
-  const lastDisplay = profile?.last_name?.trim() || 'Not set';
-  const initial = profile?.first_name?.trim()?.[0]?.toUpperCase() ?? '?';
+    ? new Date(profile.created_at).toLocaleDateString('en-US', { month: 'short', year: 'numeric' }).toUpperCase()
+    : null;
+  const fullName = [profile?.first_name?.trim(), profile?.last_name?.trim()].filter(Boolean).join(' ');
+  const plural = (n: number, one: string, many: string) => (n === 1 ? one : many);
 
   return (
     <View style={s.root}>
       {/* Teal header */}
       <View style={[s.header, { paddingTop: insets.top + 12 }]}>
         <View style={s.headerRow}>
-          <View>
+          <View style={{ flex: 1, minWidth: 0 }}>
             <Text style={s.headerEyebrow}>Your account</Text>
-            <Text style={s.headerTitle}>Profile</Text>
+            <Text style={s.headerTitle} numberOfLines={1}>{fullName || 'Profile'}</Text>
+            {totals && (
+              <Text style={s.headerTotals}>
+                <Text style={s.headerTotalsNum}>{totals.stamps}</Text> {plural(totals.stamps, 'stamp', 'stamps')}
+                {' · '}
+                <Text style={s.headerTotalsNum}>{totals.cards}</Text> {plural(totals.cards, 'card', 'cards')}
+                {' · '}
+                <Text style={s.headerTotalsNum}>{totals.rewards}</Text> {plural(totals.rewards, 'reward', 'rewards')} earned
+              </Text>
+            )}
           </View>
-          <View style={s.avatar}>
-            <Text style={s.avatarText}>{initial}</Text>
-          </View>
+          {memberSince && (
+            <View style={s.sincePill}>
+              <Text style={s.sincePillText}>SINCE {memberSince}</Text>
+            </View>
+          )}
         </View>
       </View>
 
@@ -194,78 +233,112 @@ export default function ProfileScreen() {
           showsVerticalScrollIndicator={false}
           contentContainerStyle={[s.content, { paddingBottom: insets.bottom + 110 }]}
         >
-          {/* PIN hero — the card */}
-          <PinCard
-            pinDisplay={formattedPin}
-            holderName={[profile?.first_name, profile?.last_name].filter(Boolean).join(' ') || 'Stampd Member'}
-            memberSince={profile?.created_at
-              ? `${String(new Date(profile.created_at).getMonth() + 1).padStart(2, '0')}/${String(new Date(profile.created_at).getFullYear()).slice(2)}`
-              : '—'}
-          />
-          <Text style={s.pinCaption}>
-            Show this when you pay. Your first stamp joins you to a merchant's program.
-          </Text>
-
-          {/* Notifications */}
-          <TouchableOpacity
-            style={s.notifRow}
-            onPress={() => router.navigate('/notifications')}
-            activeOpacity={0.8}
-          >
-            <View style={s.notifIcon}>
-              <Ionicons name="notifications-outline" size={18} color={J.teal} />
-            </View>
-            <View style={{ flex: 1 }}>
-              <Text style={s.notifLabel}>Notifications</Text>
-              <Text style={s.notifSub}>Stamps, rewards, and updates</Text>
-            </View>
-            <Ionicons name="chevron-forward" size={16} color={J.inkSoft} />
-          </TouchableOpacity>
-
-          {/* Push permission is off — one tap to the iOS settings page */}
-          {pushGranted === false && (
-            <TouchableOpacity
-              style={s.pushOffCard}
-              onPress={() => Linking.openSettings()}
-              activeOpacity={0.85}
-            >
-              <Ionicons name="notifications-off-outline" size={17} color={J.amber} />
-              <Text style={s.pushOffText}>
-                Push notifications are off. You'll miss reward alerts.
-              </Text>
-              <View style={s.pushOffBtn}>
-                <Text style={s.pushOffBtnText}>Turn on</Text>
+          {/* The three things people come here for */}
+          <View style={s.shortcuts}>
+            <TouchableOpacity style={s.shortcut} onPress={() => setPinVisible(true)} activeOpacity={0.8}>
+              <View style={[s.shortcutIcon, s.shortcutIconMain]}>
+                <Ionicons name="key-outline" size={20} color="#fff" />
               </View>
+              <Text style={s.shortcutText}>My PIN</Text>
             </TouchableOpacity>
+            <TouchableOpacity style={s.shortcut} onPress={() => router.navigate('/history')} activeOpacity={0.8}>
+              <View style={s.shortcutIcon}>
+                <Ionicons name="time-outline" size={20} color={J.teal} />
+              </View>
+              <Text style={s.shortcutText}>History</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={s.shortcut}
+              onPress={() => router.navigate('/notifications')}
+              activeOpacity={0.8}
+              accessibilityLabel={newNotifications > 0 ? `Notifications, ${newNotifications} new` : 'Notifications'}
+            >
+              <View style={s.shortcutIcon}>
+                <Ionicons name="notifications-outline" size={20} color={J.teal} />
+                {newNotifications > 0 && (
+                  <View style={s.shortcutBadge}>
+                    <Text style={s.shortcutBadgeText}>{newNotifications > 9 ? '9+' : newNotifications}</Text>
+                  </View>
+                )}
+              </View>
+              <Text style={s.shortcutText}>Notifications</Text>
+            </TouchableOpacity>
+          </View>
+
+          {/* Push permission is off — one tap to the phone's settings page */}
+          {pushGranted === false && (
+            <PushOffCard text="Push is off. You'll miss reward alerts." style={{ marginTop: 14 }} />
+          )}
+
+          {/* Your spots: the shops you collect at, gold dot where a reward waits */}
+          <View style={s.spotsHead}>
+            <Text style={[s.sectionLabel, { marginTop: 0, marginBottom: 0 }]}>YOUR SPOTS</Text>
+            {spots.length > 0 && (
+              <TouchableOpacity onPress={() => router.navigate('/my-cards')} activeOpacity={0.7} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+                <Text style={s.spotsLink}>{spots.length === 1 ? 'Your card' : `All ${spots.length} cards`}</Text>
+              </TouchableOpacity>
+            )}
+          </View>
+          {spots.length === 0 ? (
+            <TouchableOpacity style={s.spotsEmpty} onPress={() => router.navigate('/(tabs)/discover')} activeOpacity={0.8}>
+              <View style={s.notifIcon}>
+                <Ionicons name="compass-outline" size={18} color={J.teal} />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={s.notifLabel}>No spots yet</Text>
+                <Text style={s.notifSub}>Your first stamp at a shop adds it here</Text>
+              </View>
+              <Ionicons name="chevron-forward" size={16} color={J.inkSoft} />
+            </TouchableOpacity>
+          ) : (
+            <View style={s.spotsCard}>
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={s.spotsRow}>
+                {spots.map(sp => (
+                  <TouchableOpacity key={sp.id} style={s.spot} onPress={() => router.navigate(`/card/${sp.id}`)} activeOpacity={0.8}>
+                    <View>
+                      <View style={[s.spotLogo, !sp.logo_url && { backgroundColor: sp.color, borderWidth: 0 }]}>
+                        {sp.logo_url ? (
+                          <Image source={{ uri: sp.logo_url }} style={s.spotLogoImg} contentFit="contain" cachePolicy="memory-disk" />
+                        ) : (
+                          <Text style={s.spotInitials}>
+                            {sp.name.split(' ').slice(0, 2).map(w => w[0]?.toUpperCase() ?? '').join('')}
+                          </Text>
+                        )}
+                      </View>
+                      {sp.ready > 0 && <View style={s.spotDot} />}
+                    </View>
+                    <Text style={s.spotName} numberOfLines={1}>{sp.name}</Text>
+                    <Text style={s.spotCount}>
+                      {sp.required > 0 ? `${Math.min(sp.stamps, sp.required)} of ${sp.required}` : `${sp.stamps}`}
+                    </Text>
+                  </TouchableOpacity>
+                ))}
+              </ScrollView>
+            </View>
           )}
 
           {/* Account */}
           <Text style={s.sectionLabel}>ACCOUNT</Text>
           <View style={s.accountCard}>
+            <TouchableOpacity style={s.row} onPress={openNameEdit} activeOpacity={0.7}>
+              <Text style={s.rowLabel}>Name</Text>
+              <View style={s.rowRight}>
+                <Text style={[s.rowValue, !fullName && s.rowValueMuted]} numberOfLines={1}>{fullName || 'Not set'}</Text>
+                <Ionicons name="chevron-forward" size={14} color={J.inkSoft} />
+              </View>
+            </TouchableOpacity>
+            <View style={s.divider} />
+            <TouchableOpacity style={s.row} onPress={() => setIslandOpen(true)} activeOpacity={0.7}>
+              <Text style={s.rowLabel}>Island</Text>
+              <View style={s.rowRight}>
+                <Text style={s.rowValue}>{islandName}</Text>
+                <Ionicons name="chevron-forward" size={14} color={J.inkSoft} />
+              </View>
+            </TouchableOpacity>
+            <View style={s.divider} />
             <View style={s.row}>
               <Text style={s.rowLabel}>Email</Text>
               <Text style={s.rowValue} numberOfLines={1}>{email || '—'}</Text>
-            </View>
-            <View style={s.divider} />
-            <TouchableOpacity style={s.row} onPress={openNameEdit} activeOpacity={0.7}>
-              <Text style={s.rowLabel}>First name</Text>
-              <View style={s.rowRight}>
-                <Text style={[s.rowValue, !profile?.first_name && s.rowValueMuted]}>{firstDisplay}</Text>
-                <Ionicons name="chevron-forward" size={14} color={J.inkSoft} />
-              </View>
-            </TouchableOpacity>
-            <View style={s.divider} />
-            <TouchableOpacity style={s.row} onPress={openNameEdit} activeOpacity={0.7}>
-              <Text style={s.rowLabel}>Last name</Text>
-              <View style={s.rowRight}>
-                <Text style={[s.rowValue, !profile?.last_name && s.rowValueMuted]}>{lastDisplay}</Text>
-                <Ionicons name="chevron-forward" size={14} color={J.inkSoft} />
-              </View>
-            </TouchableOpacity>
-            <View style={s.divider} />
-            <View style={s.row}>
-              <Text style={s.rowLabel}>Member since</Text>
-              <Text style={s.rowValue}>{memberSince}</Text>
             </View>
           </View>
 
@@ -331,6 +404,9 @@ export default function ProfileScreen() {
           </TouchableOpacity>
         </ScrollView>
       </View>
+
+      <PinSheet visible={pinVisible} onClose={() => setPinVisible(false)} />
+      <IslandPicker visible={islandOpen} onClose={() => setIslandOpen(false)} />
 
       {/* Edit name sheet */}
       <Modal
@@ -440,7 +516,57 @@ const s = StyleSheet.create({
 
   // Header
   header: { backgroundColor: J.teal, paddingHorizontal: 20, paddingBottom: 20 },
-  headerRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start' },
+  headerRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-end', gap: 12 },
+  headerTotals: { fontSize: 13, fontFamily: FontFamily.regular, color: 'rgba(255,255,255,0.8)', marginTop: 6 },
+  headerTotalsNum: { fontFamily: FontFamily.extrabold, color: '#fff' },
+  sincePill: {
+    borderRadius: 13, paddingHorizontal: 11, paddingVertical: 5, marginBottom: 2,
+    backgroundColor: 'rgba(255,255,255,0.14)', borderWidth: 1, borderColor: 'rgba(255,255,255,0.22)',
+  },
+  sincePillText: { fontSize: 11, lineHeight: 14, includeFontPadding: false, fontFamily: FontFamily.bold, color: '#fff', letterSpacing: 0.6 },
+
+  // Shortcuts: My PIN, History, Notifications
+  shortcuts: {
+    flexDirection: 'row', backgroundColor: '#fff', borderRadius: 20,
+    paddingVertical: 16, paddingHorizontal: 8, ...Shadow.sm,
+  },
+  shortcut: { flex: 1, alignItems: 'center', gap: 8 },
+  shortcutIcon: {
+    width: 48, height: 48, borderRadius: 24, backgroundColor: 'rgba(0,96,90,0.10)',
+    alignItems: 'center', justifyContent: 'center',
+  },
+  shortcutIconMain: { backgroundColor: J.teal },
+  shortcutText: { fontSize: 12, fontFamily: FontFamily.bold, color: J.ink },
+  shortcutBadge: {
+    position: 'absolute', top: -2, right: -2, minWidth: 20, height: 20, borderRadius: 10,
+    paddingHorizontal: 4, backgroundColor: Colors.gold, borderWidth: 2, borderColor: '#fff',
+    alignItems: 'center', justifyContent: 'center',
+  },
+  shortcutBadgeText: { fontSize: 10, lineHeight: 13, includeFontPadding: false, fontFamily: FontFamily.extrabold, color: '#0C2E29' },
+
+  // Your spots
+  spotsHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 24, marginBottom: 10 },
+  spotsLink: { fontSize: 13, fontFamily: FontFamily.bold, color: J.teal },
+  spotsCard: { backgroundColor: '#fff', borderRadius: 20, ...Shadow.sm, overflow: 'hidden', marginBottom: 24 },
+  spotsRow: { paddingHorizontal: 14, paddingTop: 16, paddingBottom: 14, gap: 10 },
+  spot: { width: 64, alignItems: 'center' },
+  spotLogo: {
+    width: 52, height: 52, borderRadius: 15, backgroundColor: '#fff',
+    borderWidth: 1, borderColor: J.line,
+    alignItems: 'center', justifyContent: 'center', overflow: 'hidden',
+  },
+  spotLogoImg: { width: '100%', height: '100%' },
+  spotInitials: { fontSize: 14, fontFamily: FontFamily.extrabold, color: '#fff' },
+  spotDot: {
+    position: 'absolute', top: -3, right: -3, width: 14, height: 14, borderRadius: 7,
+    backgroundColor: Colors.gold, borderWidth: 2, borderColor: '#fff',
+  },
+  spotName: { fontSize: 11, fontFamily: FontFamily.bold, color: J.ink, marginTop: 5, maxWidth: 64 },
+  spotCount: { fontSize: 11, fontFamily: FontFamily.regular, color: J.inkSoft, marginTop: 1 },
+  spotsEmpty: {
+    flexDirection: 'row', alignItems: 'center', gap: 12,
+    backgroundColor: '#fff', borderRadius: 16, padding: 14, marginBottom: 24, ...Shadow.sm,
+  },
   headerEyebrow: { fontSize: 12, fontFamily: FontFamily.medium, color: 'rgba(255,255,255,0.6)', marginBottom: 2 },
   headerTitle: { fontSize: 30, fontFamily: FontFamily.extrabold, color: '#fff', letterSpacing: -0.6, lineHeight: 34 },
   avatar: {

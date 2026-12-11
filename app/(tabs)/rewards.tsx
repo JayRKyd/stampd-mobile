@@ -1,11 +1,14 @@
 import { useState, useEffect } from 'react';
 import {
-  View, Text, StyleSheet, ScrollView, TouchableOpacity, Modal,
+  View, Text, StyleSheet, ScrollView, TouchableOpacity,
   ActivityIndicator, Dimensions, NativeSyntheticEvent, NativeScrollEvent,
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
+import { Image } from 'expo-image';
+import { IconMessageDots, IconRubberStamp, IconTicket } from '@tabler/icons-react-native';
+import { RedeemSheet } from '@/components/RedeemSheet';
 import { supabase } from '@/lib/supabase';
 import { useCachedData } from '@/lib/dataCache';
 import { maybeAskForReview } from '@/lib/review';
@@ -21,11 +24,33 @@ type Reward = {
   created_at: string;
   expires_at: string;
   merchants: {
+    // Optional: data cached by an older version of the app has neither
+    id?: string;
+    logo_url?: string | null;
     business_name: string;
     category: string;
     loyalty_cards: { card_color: string | null }[];
   };
 };
+
+// A reward still being worked toward: the shop, what it is, how far off
+type Upcoming = {
+  membership_id: string;
+  business_name: string;
+  logo_url: string | null;
+  card_color: string | null;
+  reward_title: string;
+  left: number;
+  visit_label: string | null;
+};
+
+// How it works, for someone with no cards yet. One icon per idea, none of
+// them the key or the gift that already appear all over this tab.
+const STEPS = [
+  { Icon: IconMessageDots, tint: 'rgba(0,96,90,0.10)', ink: J.teal, label: 'Say your PIN', desc: 'Give the cashier your Stampd PIN when you pay.' },
+  { Icon: IconRubberStamp, tint: J.teal, ink: '#fff', label: 'Collect stamps', desc: 'Each visit puts a stamp on that shop\'s card.' },
+  { Icon: IconTicket, tint: Colors.goldMuted, ink: Colors.goldDark, label: 'Claim your reward', desc: 'Card full? The reward shows up here, ready to use.' },
+];
 
 type NextUp = {
   business_name: string;
@@ -45,72 +70,25 @@ function brandOf(r: Reward): string {
   return cardGradient(color, r.merchants.business_name.charCodeAt(0))[0];
 }
 
+// Two rewards from the same shop. Older cached data has no shop id, so the
+// name stands in.
+function sameShop(a: Reward, b: Reward): boolean {
+  return a.merchants?.id && b.merchants?.id
+    ? a.merchants.id === b.merchants.id
+    : a.merchants?.business_name === b.merchants?.business_name;
+}
+
 function isLight(hex: string): boolean {
   const num = parseInt(hex.replace('#', ''), 16);
   const brightness = (0.299 * ((num >> 16) & 0xff) + 0.587 * ((num >> 8) & 0xff) + 0.114 * (num & 0xff)) / 255;
   return brightness > 0.45;
 }
 
-function VoucherModal({ reward, onClose }: { reward: Reward | null; onClose: () => void }) {
-  // Sheets draw edge-to-edge on Android — pad past the system nav bar so the
-  // Done button doesn't collide with it (fixed padding left a white seam)
-  const insets = useSafeAreaInsets();
-  if (!reward) return null;
-  const expires = new Date(reward.expires_at).toLocaleDateString('en-US', {
-    month: 'short', day: 'numeric', year: 'numeric'
-  });
-  // Same ticket anatomy as the list, in reward gold. Gold is a light brand,
-  // so text follows the adaptive rule: darkened gold, not white.
-  const goldText = shadeColor(Colors.gold, 0.45);
-
-  return (
-    <Modal visible={!!reward} animationType="slide" transparent onRequestClose={onClose}>
-      <TouchableOpacity style={s.overlay} activeOpacity={1} onPress={onClose}>
-        <TouchableOpacity
-          activeOpacity={1}
-          style={[s.modalSheet, { paddingBottom: Math.max(insets.bottom, 12) + 24 }]}
-        >
-          <View style={s.handle} />
-          <View style={s.sheetIconBox}>
-            <Ionicons name="gift-outline" size={28} color={Colors.gold} />
-          </View>
-          <Text style={s.sheetTitle}>Show this to redeem</Text>
-          <Text style={s.sheetSub}>{reward.merchants.business_name}</Text>
-
-          <View style={[s.ticket, { backgroundColor: Colors.gold, width: '100%', marginBottom: 0 }]}>
-            <View style={s.ticketMain}>
-              <Text style={[s.ticketFrom, { color: goldText, opacity: 0.75 }]} numberOfLines={1}>
-                {reward.merchants.business_name.toUpperCase()}
-              </Text>
-              <Text style={[s.ticketTitle, { color: goldText }]} numberOfLines={2}>{reward.reward_title}</Text>
-              <Text style={[s.ticketExpiry, { color: goldText, opacity: 0.7 }]}>Expires {expires}</Text>
-            </View>
-            <View style={s.perfRow}>
-              <View style={[s.notch, { left: -9, backgroundColor: '#fff' }]} />
-              <View style={[s.dash, { borderTopColor: 'rgba(0,0,0,0.25)' }]} />
-              <View style={[s.notch, { right: -9, backgroundColor: '#fff' }]} />
-            </View>
-            <View style={s.ticketStub}>
-              <Ionicons name="gift" size={15} color={goldText} />
-              <Text style={[s.ticketStubText, { color: goldText }]}>
-                Staff will mark it redeemed at the counter
-              </Text>
-            </View>
-          </View>
-
-          <TouchableOpacity style={s.doneBtn} onPress={onClose}>
-            <Text style={s.doneBtnText}>Done</Text>
-          </TouchableOpacity>
-        </TouchableOpacity>
-      </TouchableOpacity>
-    </Modal>
-  );
-}
-
 export default function RewardsScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const [selected, setSelected] = useState<Reward | null>(null);
+  // The rewards on show in the redeem sheet, as they were when it opened
+  const [redeeming, setRedeeming] = useState<Reward[] | null>(null);
   const [ticketIndex, setTicketIndex] = useState(0);
 
   const onTicketScroll = (e: NativeSyntheticEvent<NativeScrollEvent>) => {
@@ -125,22 +103,27 @@ export default function RewardsScreen() {
     const [{ data: rw }, { data: ms }] = await Promise.all([
       supabase
         .from('rewards')
-        .select(`id, reward_title, status, created_at, expires_at, merchants (business_name, category, loyalty_cards (card_color))`)
+        .select(`id, reward_title, status, created_at, expires_at, merchants (id, business_name, category, logo_url, loyalty_cards (card_color))`)
         .eq('user_id', user.id)
         .order('created_at', { ascending: false }),
       supabase
         .from('memberships')
-        .select(`current_stamps, merchants (business_name), loyalty_cards (stamp_count_required, reward_title, visit_label)`)
+        .select(`id, current_stamps, merchants (business_name, logo_url), loyalty_cards (stamp_count_required, reward_title, visit_label, card_color)`)
         .eq('user_id', user.id),
     ]);
 
-    const all = ((rw as any) ?? []) as Reward[];
+    // A reward whose shop did not resolve (hidden or deleted) is skipped
+    const all = (((rw as any) ?? []) as Reward[]).filter(r => r?.merchants);
 
     // Closest incomplete card, for the empty-state nudge
     const candidates = ((ms as any) ?? [])
+      .filter((m: any) => m?.merchants && m?.loyalty_cards)
       .map((m: any) => {
         const required = m.loyalty_cards?.stamp_count_required ?? 10;
         return {
+          membership_id: m.id,
+          logo_url: m.merchants?.logo_url ?? null,
+          card_color: m.loyalty_cards?.card_color ?? null,
           business_name: m.merchants?.business_name ?? '',
           reward_title: m.loyalty_cards?.reward_title ?? 'a reward',
           left: required - m.current_stamps,
@@ -154,12 +137,19 @@ export default function RewardsScreen() {
       rewards: all.filter(r => r.status === 'pending'),
       history: all.filter(r => r.status !== 'pending'),
       nextUp: (candidates[0] ?? null) as NextUp,
+      // The two closest, for the Coming up list
+      comingUp: candidates.slice(0, 2) as Upcoming[],
+      cardCount: ((ms as any) ?? []).length as number,
     };
   });
 
-  const rewards = rwData?.rewards ?? [];
-  const history = rwData?.history ?? [];
+  // Filtered here too: rewards cached by an older version were never filtered
+  const rewards = (rwData?.rewards ?? []).filter(r => r?.merchants);
+  const history = (rwData?.history ?? []).filter(r => r?.merchants);
   const nextUp = rwData?.nextUp ?? null;
+  // Both are missing from data cached by an older version of the app
+  const comingUp = (rwData?.comingUp ?? []).filter(c => c?.membership_id);
+  const hasCards = (rwData?.cardCount ?? 0) > 0 || !!nextUp;
   // Gift cards live here too: the ones you hold, the ones you've sent, and
   // the way in for a code someone gave you
   const { held: giftHeld, sent: giftSent } = useMyGiftCards();
@@ -267,25 +257,39 @@ export default function RewardsScreen() {
             <View style={s.loadingWrap}>
               <ActivityIndicator color={J.teal} />
             </View>
-          ) : rewards.length === 0 ? (
+          ) : rewards.length === 0 && !hasCards ? (
+            // Brand new: no cards, so the way in is a shop
             <View style={s.emptyCard}>
               <View style={s.emptyIconWrap}>
-                <Ionicons name="gift-outline" size={28} color={J.teal} />
+                <Ionicons name="gift" size={28} color={Colors.goldDark} />
               </View>
-              <Text style={s.emptyTitle}>No rewards yet</Text>
+              <Text style={s.emptyTitle}>Your first reward starts with a stamp</Text>
               <Text style={s.emptyBody}>
-                {nextUp
-                  ? `You're ${nextUp.left} ${visitLabelWord(nextUp.visit_label, nextUp.left)} away from ${nextUp.reward_title} at ${nextUp.business_name}.`
-                  : 'Complete a stamp card to unlock your first reward.'}
+                Get stamped each time you pay at a shop on Stampd. When a card is full, its reward shows up here, ready to use.
               </Text>
               <TouchableOpacity
                 style={s.emptyButton}
-                onPress={() => router.navigate('/my-cards')}
-                activeOpacity={0.8}
+                onPress={() => router.navigate('/(tabs)/discover')}
+                activeOpacity={0.85}
               >
-                <Text style={s.emptyButtonText}>View your cards</Text>
-                <Ionicons name="arrow-forward" size={15} color="#fff" />
+                <Ionicons name="compass-outline" size={18} color="#fff" />
+                <Text style={s.emptyButtonText}>Find shops near you</Text>
               </TouchableOpacity>
+            </View>
+          ) : rewards.length === 0 ? (
+            // Cards, but none full yet: a quiet line, and Coming up does the talking
+            <View style={s.noneRow}>
+              <View style={s.noneIcon}>
+                <Ionicons name="gift" size={22} color={Colors.goldDark} />
+              </View>
+              <View style={{ flex: 1, minWidth: 0 }}>
+                <Text style={s.noneTitle}>Nothing ready yet</Text>
+                <Text style={s.noneBody}>
+                  {nextUp
+                    ? `Your closest reward is ${nextUp.left} ${visitLabelWord(/^\s*[$\d]/.test(nextUp.visit_label ?? '') ? null : nextUp.visit_label, nextUp.left)} away. It lands here when the card is full.`
+                    : 'A reward lands here when one of your cards is full.'}
+                </Text>
+              </View>
             </View>
           ) : (() => {
             const renderTicket = (r: Reward, extraStyle?: object) => {
@@ -297,7 +301,8 @@ export default function RewardsScreen() {
               return (
                 <TouchableOpacity
                   key={r.id}
-                  onPress={() => setSelected(r)}
+                  // Every reward waiting at this shop opens together, this one first
+                  onPress={() => setRedeeming([r, ...rewards.filter(o => o.id !== r.id && sameShop(o, r))])}
                   activeOpacity={0.9}
                   style={[s.ticket, { backgroundColor: brand }, extraStyle]}
                 >
@@ -354,10 +359,10 @@ export default function RewardsScreen() {
             );
           })()}
 
-          {/* Cards stay reachable once rewards fill this page */}
-          {!loading && rewards.length > 0 && (
+          {/* Cards stay reachable from here */}
+          {!loading && hasCards && (
             <TouchableOpacity
-              style={s.cardsLinkRow}
+              style={[s.cardsLinkRow, rewards.length === 0 && { marginTop: 14 }]}
               onPress={() => router.navigate('/my-cards')}
               activeOpacity={0.8}
             >
@@ -369,20 +374,57 @@ export default function RewardsScreen() {
             </TouchableOpacity>
           )}
 
-          {/* How it works — for people who haven't earned a reward yet.
-              Once they have, they know; History takes this spot instead. */}
-          {rewards.length === 0 && history.length === 0 && (
+          {/* Coming up: the rewards still being worked toward, closest first */}
+          {!loading && comingUp.length > 0 && (
+            <>
+              <Text style={[s.sectionLabel, { marginTop: Spacing.xxl }]}>COMING UP</Text>
+              <View style={s.historyCard}>
+                {comingUp.map((c, i) => {
+                  const brand = cardGradient(c.card_color, (c.business_name || 'S').charCodeAt(0))[0];
+                  const unit = /^\s*[$\d]/.test(c.visit_label ?? '') ? null : c.visit_label;
+                  return (
+                    <View key={c.membership_id}>
+                      {i > 0 && <View style={s.historyDivider} />}
+                      <TouchableOpacity
+                        style={s.historyRow}
+                        onPress={() => router.navigate(`/card/${c.membership_id}`)}
+                        activeOpacity={0.8}
+                      >
+                        <View style={[s.upLogo, !c.logo_url && { backgroundColor: brand }]}>
+                          {c.logo_url ? (
+                            <Image source={{ uri: c.logo_url }} style={s.upLogoImg} contentFit="contain" cachePolicy="memory-disk" />
+                          ) : (
+                            <Text style={s.upInitials}>
+                              {(c.business_name || '').split(' ').slice(0, 2).map(w => w[0]?.toUpperCase() ?? '').join('')}
+                            </Text>
+                          )}
+                        </View>
+                        <View style={{ flex: 1, minWidth: 0 }}>
+                          <Text style={s.upTitle} numberOfLines={1}>{c.reward_title}</Text>
+                          <Text style={s.historyBiz} numberOfLines={1}>{c.business_name}</Text>
+                        </View>
+                        <Text style={s.upLeft}>{c.left} more {visitLabelWord(unit, c.left)}</Text>
+                        <Ionicons name="lock-closed" size={14} color={J.inkSoft} />
+                      </TouchableOpacity>
+                    </View>
+                  );
+                })}
+              </View>
+            </>
+          )}
+
+          {/* How it works: only for someone with no cards yet. With a card in
+              hand they know, and Coming up takes this spot. */}
+          {!loading && rewards.length === 0 && history.length === 0 && !hasCards && (
             <>
               <Text style={[s.sectionLabel, { marginTop: Spacing.xxl }]}>HOW IT WORKS</Text>
               <View style={s.stepsCard}>
-                {[
-                  { label: 'Show your PIN', desc: 'Give the cashier your member PIN when you pay.' },
-                  { label: 'Fill your card', desc: 'Each visit earns a stamp toward the reward.' },
-                  { label: 'Redeem', desc: 'Card full? Show your reward at the counter.' },
-                ].map((step, i, arr) => (
+                {STEPS.map((step, i, arr) => (
                   <View key={step.label}>
                     <View style={s.step}>
-                      <Text style={s.stepNum}>{`0${i + 1}`}</Text>
+                      <View style={[s.stepIcon, { backgroundColor: step.tint }]}>
+                        <step.Icon size={19} strokeWidth={2} color={step.ink} />
+                      </View>
                       <View style={s.stepBody}>
                         <Text style={s.stepLabel}>{step.label}</Text>
                         <Text style={s.stepDesc}>{step.desc}</Text>
@@ -392,6 +434,14 @@ export default function RewardsScreen() {
                   </View>
                 ))}
               </View>
+            </>
+          )}
+
+          {/* History, or one line saying where it will be */}
+          {!loading && history.length === 0 && hasCards && (
+            <>
+              <Text style={[s.sectionLabel, { marginTop: Spacing.xxl }]}>HISTORY</Text>
+              <Text style={s.historyNone}>Rewards you use will be listed here.</Text>
             </>
           )}
 
@@ -433,7 +483,13 @@ export default function RewardsScreen() {
         </ScrollView>
       </View>
 
-      <VoucherModal reward={selected} onClose={() => setSelected(null)} />
+      <RedeemSheet
+        rewards={redeeming}
+        shopName={redeeming?.[0]?.merchants?.business_name ?? ''}
+        logoUrl={redeeming?.[0]?.merchants?.logo_url}
+        pendingIds={rewards.map(r => r.id)}
+        onClose={() => setRedeeming(null)}
+      />
     </View>
   );
 }
@@ -484,21 +540,49 @@ const s = StyleSheet.create({
   },
   emptyIconWrap: {
     width: 64, height: 64, borderRadius: 18,
-    backgroundColor: 'rgba(0,96,90,0.08)',
-    borderWidth: 1, borderColor: 'rgba(0,96,90,0.15)',
+    backgroundColor: Colors.goldMuted,
+    borderWidth: 1, borderColor: 'rgba(212,168,67,0.3)',
     alignItems: 'center', justifyContent: 'center', marginBottom: Spacing.lg,
   },
-  emptyTitle: { fontSize: 17, fontFamily: FontFamily.extrabold, color: J.ink, marginBottom: Spacing.sm },
+  emptyTitle: {
+    fontSize: 19, fontFamily: FontFamily.extrabold, color: J.ink,
+    letterSpacing: -0.4, textAlign: 'center', marginBottom: Spacing.sm,
+  },
   emptyBody: {
     fontSize: 13, fontFamily: FontFamily.regular, color: J.inkSoft,
-    textAlign: 'center', lineHeight: 19, maxWidth: 260, marginBottom: 18,
+    textAlign: 'center', lineHeight: 20, maxWidth: 280, marginBottom: 18,
   },
   emptyButton: {
-    flexDirection: 'row', alignItems: 'center', gap: 8,
-    backgroundColor: J.teal, paddingHorizontal: 20, paddingVertical: 12,
-    borderRadius: 22,
+    alignSelf: 'stretch', height: 52, borderRadius: 26,
+    flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 10,
+    backgroundColor: J.teal,
   },
-  emptyButtonText: { fontSize: 14, fontFamily: FontFamily.bold, color: '#fff' },
+  emptyButtonText: { fontSize: 16, fontFamily: FontFamily.bold, color: '#fff' },
+
+  // Cards but no reward ready: a dashed row in the tickets' place
+  noneRow: {
+    flexDirection: 'row', alignItems: 'center', gap: 14,
+    borderWidth: 1.5, borderStyle: 'dashed', borderColor: 'rgba(26,43,42,0.28)',
+    borderRadius: 20, padding: 16,
+  },
+  noneIcon: {
+    width: 48, height: 48, borderRadius: 16, backgroundColor: Colors.goldMuted,
+    alignItems: 'center', justifyContent: 'center', flexShrink: 0,
+  },
+  noneTitle: { fontSize: 16, fontFamily: FontFamily.extrabold, color: J.ink, marginBottom: 2 },
+  noneBody: { fontSize: 13, fontFamily: FontFamily.regular, color: J.inkSoft, lineHeight: 19 },
+
+  // Coming up
+  upLogo: {
+    width: 40, height: 40, borderRadius: 11, backgroundColor: '#fff',
+    borderWidth: 1, borderColor: J.lineSoft,
+    alignItems: 'center', justifyContent: 'center', overflow: 'hidden', flexShrink: 0,
+  },
+  upLogoImg: { width: '100%', height: '100%' },
+  upInitials: { fontSize: 13, fontFamily: FontFamily.extrabold, color: '#fff' },
+  upTitle: { fontSize: 15, fontFamily: FontFamily.bold, color: J.ink, marginBottom: 2 },
+  upLeft: { fontSize: 12, fontFamily: FontFamily.bold, color: J.inkSoft },
+  historyNone: { fontSize: 13, fontFamily: FontFamily.regular, color: J.inkSoft },
 
   // Ticket voucher
   ticket: {
@@ -582,18 +666,17 @@ const s = StyleSheet.create({
   },
   cardsLinkText: { flex: 1, fontSize: 14, fontFamily: FontFamily.semibold, color: J.ink },
 
-  // Steps — editorial numerals, no icon chips
-  stepsCard: { backgroundColor: '#fff', borderRadius: 20, paddingHorizontal: 20, ...Shadow.sm },
-  step: { flexDirection: 'row', alignItems: 'flex-start', paddingVertical: 18, gap: 16 },
-  stepNum: {
-    fontSize: 15, fontFamily: FontFamily.extrabold,
-    color: 'rgba(0,96,90,0.35)', letterSpacing: 0.5,
-    width: 26, lineHeight: 21,
+  // Steps: one icon tile per step
+  stepsCard: { backgroundColor: '#fff', borderRadius: 20, paddingHorizontal: 16, ...Shadow.sm },
+  step: { flexDirection: 'row', alignItems: 'center', paddingVertical: 16, gap: 14 },
+  stepIcon: {
+    width: 38, height: 38, borderRadius: 12,
+    alignItems: 'center', justifyContent: 'center', flexShrink: 0,
   },
   stepBody: { flex: 1 },
   stepLabel: { fontSize: 15, fontFamily: FontFamily.semibold, color: J.ink, marginBottom: 3, letterSpacing: -0.2 },
   stepDesc: { fontSize: 13, fontFamily: FontFamily.regular, color: J.inkSoft, lineHeight: 19 },
-  stepDivider: { height: 1, backgroundColor: J.lineSoft, marginLeft: 42 },
+  stepDivider: { height: 1, backgroundColor: J.lineSoft, marginLeft: 52 },
 
   // History
   historyCard: { backgroundColor: '#fff', borderRadius: 20, overflow: 'hidden', ...Shadow.sm },
@@ -610,22 +693,4 @@ const s = StyleSheet.create({
   statusRedeemed: { color: Colors.success },
   statusExpired: { color: J.inkMuted },
   historyDate: { fontSize: 11, fontFamily: FontFamily.regular, color: J.inkSoft },
-
-  // Redeem modal
-  overlay: { flex: 1, backgroundColor: 'rgba(13,27,42,0.6)', justifyContent: 'flex-end' },
-  modalSheet: {
-    backgroundColor: '#fff', borderTopLeftRadius: 24, borderTopRightRadius: 24,
-    paddingHorizontal: Spacing.xxl, paddingBottom: 40, paddingTop: Spacing.lg,
-    alignItems: 'center', gap: Spacing.lg,
-  },
-  handle: { width: 40, height: 4, borderRadius: 2, backgroundColor: J.line },
-  sheetIconBox: {
-    width: 60, height: 60, borderRadius: Radius.xl,
-    backgroundColor: 'rgba(212,168,67,0.12)',
-    alignItems: 'center', justifyContent: 'center',
-  },
-  sheetTitle: { fontSize: 20, fontFamily: FontFamily.extrabold, color: J.ink, letterSpacing: -0.3 },
-  sheetSub: { fontSize: 13, fontFamily: FontFamily.regular, color: J.inkSoft },
-  doneBtn: { width: '100%', backgroundColor: J.teal, borderRadius: 22, padding: Spacing.lg, alignItems: 'center' },
-  doneBtnText: { fontSize: 15, fontFamily: FontFamily.bold, color: '#fff' },
 });

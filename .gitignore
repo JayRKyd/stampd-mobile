@@ -43,3 +43,7 @@ serviceAccountKey.json
 # generated native folders
 /ios
 /android
+
+# Hold passwords for review and test shop logins — never commit
+supabase/specials/011_review_shop.sql
+supabase/specials/013_test_shops.sql

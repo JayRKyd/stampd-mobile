@@ -211,6 +211,45 @@ Merchant side: laptop on `/stamp`. Customer side: phone on Home (PIN visible).
 
 ---
 
+## 7c. Card screen, My Cards, Rewards and the two sheets (next build)
+
+- [ ] **Card screen**: under the card there is a white **Show my PIN** button. It opens a sheet with the same Member Pass card as Home, your real PIN and name, and "At (shop)" with the number of your next stamp
+- [ ] Card screen: **How this card works** shows what earns a stamp, what you get, and the shop. A card with two reward levels lists both
+- [ ] Card screen: the whole screen scrolls as one, the shop name and the X stay at the top, and the X still exits to the tabs
+- [ ] **My Cards** with 2+ cards: pills for All / Reward ready / In progress, each with a count. A pill with nothing behind it is not shown. Tapping one narrows the stack; the first card in it opens
+- [ ] My Cards: a dashed **Find more shops** tile ends the stack and goes to Discover. A dark **Show my PIN** pill floats at the bottom and never hides the last card when you scroll to the end
+- [ ] My Cards on a brand-new account: a dashed outline of a card, "Get your first stamp", and two buttons (Find shops near you, Show my PIN). No pills, no floating pill
+- [ ] **Rewards** on a brand-new account: "Your first reward starts with a stamp", a Find shops button, and How it works with three icons (no 01 02 03)
+- [ ] Rewards with cards but nothing ready: a dashed "Nothing ready yet" row naming how far the closest reward is, View your cards, **Coming up** (closest two, with a lock), and one line under History
+- [ ] Rewards with a reward ready: tickets as before, then View your cards, Coming up, History. Tapping a Coming up row opens that card
+- [ ] **Redeem sheet**: the same golden ticket opens from a Rewards ticket and from the gold Claim button on a card. No drag handle, an X to close, shop logo and expiry on the ticket
+- [ ] Two rewards waiting at one shop: the sheet says 1 of 2 and swipes to the second
+- [ ] With the redeem sheet open on the phone, redeem that reward from the merchant side: the ticket turns into a stamped **Redeemed** ticket with the time, without closing the sheet
+- [ ] Sign out, sign in as a different customer, open Show my PIN: it shows the new customer's PIN, never the last one's
+
+## 7d. Home, Discover, Profile, history, notifications, posts, gift card (next build)
+
+- [ ] **Home** with a reward waiting: a gold "Ready to use" card sits where the two counters were, naming the reward and shop. Tapping it opens that card. Redeem the reward: the two counters come back
+- [ ] Home with no reward waiting: the Rewards and Stamps counters show as before. The moving carousel, the photo banner and its dot are all still there
+- [ ] Home: the bell (top right, where the menu icon was) opens Notifications. A gold dot shows on it when something new has arrived, and clears after you have been to Notifications
+- [ ] **Discover**: the island is the same outlined pill as on Home. Shops you collect at lead the list, keep their green tick, and show "Your card · 2 of 7" (plus "1 reward ready" in gold when one is) in place of the two pills
+- [ ] Discover: a "Your spots" pill with a count sits after All and before Pros, only once you hold a card. With no cards it is not shown
+- [ ] Discover with posts today: an "On today" row of post tiles you can swipe, with "See all". It hides while you search or filter. A shop that posted today carries a gold POSTED TODAY tag
+- [ ] Discover: a shop with a cover photo shows it across the top of its card under a light tint; a shop without one looks as before
+- [ ] The stamp rule still reads right on Discover and the shop page for a shop priced by spend ("A $20 purchase = 1 stamp"), and "10 =" is never cut off
+- [ ] **Profile**: your name is the title, with your totals under it and a SINCE tag. Three shortcuts: My PIN (opens the PIN sheet), History, Notifications (gold count when there is something new)
+- [ ] Profile: "Your spots" shows each shop you collect at with its logo and "2 of 7", a gold dot where a reward waits; tapping one opens that card. With no cards it says "No spots yet"
+- [ ] Profile: Name is one row that opens the edit sheet. Island opens the island picker and changes what Discover shows. Report a problem carries the real app version
+- [ ] **Stamp history**: teal top with three counts, pills for All / Stamps / Rewards, entries grouped by month, rewards earned and used in the same list, and tapping a row opens that card. Times read "3:15 PM", not "03:15 PM"
+- [ ] **Notifications**: teal top. Anything that arrived since you last looked is tinted with a dot and counted ("2 NEW"); Mark all read clears them, and so does leaving the screen. Tapping a row opens the card, the shop, or Rewards
+- [ ] Notifications with push switched off in the phone's settings: the amber "Push is off" card shows here as well as on Profile
+- [ ] **Today**: posts from your spots are wide cards (flyer, shop, when it was posted). "Earns a stamp" and "Your card 1 of 10" show only on a post the shop marked as earning a stamp
+- [ ] **A post that earns a stamp**, opened: a row for the shop with your card's count, then Show my PIN as the main button, with Call and Directions under it. The words are not repeated under a text-only flyer, and "Stop by!" is gone
+- [ ] **A plain post**, opened: no stamp line and no PIN button; Call is the main button
+- [ ] **Gift card**: "Show code to pay with it" stays at the bottom of the screen however long the history is. One small card shows what is used and "Good until" the date
+
+---
+
 ## 8. Sweep before sign-off
 
 - [ ] Visit labels pluralize correctly everywhere ("1 cut", "3 cuts", never "classs")

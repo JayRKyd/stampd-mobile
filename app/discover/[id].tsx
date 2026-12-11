@@ -14,7 +14,7 @@ import { useSpecialsToday, specialForMerchant } from '@/lib/specials';
 import { TodayAt } from '@/components/TodayAt';
 import { Colors, FontFamily, Palette as J, Spacing, Shadow } from '@/constants/theme';
 import { cardGradient, shadeColor } from '@/lib/cardColor';
-import { visitLabelWord } from '@/lib/visitLabel';
+import { earnRule, fillsCard } from '@/lib/visitLabel';
 import { StampCard } from '@/components/StampCard';
 
 const SCREEN_W = Dimensions.get('window').width;
@@ -192,7 +192,6 @@ export default function MerchantDetailScreen() {
     : merchant.cover_image_url ? [merchant.cover_image_url] : [];
 
   const isMember = !!membership;
-  const label = visitLabelWord(card.visit_label, card.stamp_count_required);
   const brand = cardGradient(card.card_color, id ? id.charCodeAt(0) : 0)[0];
   const brandDark = shadeColor(brand, 0.42);
 
@@ -414,19 +413,17 @@ export default function MerchantDetailScreen() {
                 </Text>
                 <Text style={s.joinDesc}>
                   {isIndividual
-                    ? `Show your Stampd PIN when you pay ${firstName}. Your first stamp joins you automatically — ${card.stamp_count_required} ${label} fills your card.`
-                    : `Show your Stampd PIN to the cashier when you pay. Your first stamp joins you automatically — ${card.stamp_count_required} ${label} fills your card.`}
+                    ? `Show your Stampd PIN when you pay ${firstName}. Your first stamp joins you automatically — ${fillsCard(card.visit_label, card.stamp_count_required)}.`
+                    : `Show your Stampd PIN to the cashier when you pay. Your first stamp joins you automatically — ${fillsCard(card.visit_label, card.stamp_count_required)}.`}
                 </Text>
 
                 {/* Deal pills, same language as Discover */}
                 <View style={s.dealRow}>
                   <View style={s.earnPill}>
-                    <Text style={s.earnPillText}>
-                      1 {(card.visit_label ?? 'stamp').toLowerCase() === 'stamp' ? 'visit' : visitLabelWord(card.visit_label, 1)} = 1 stamp
-                    </Text>
+                    <Text style={s.earnPillText}>{earnRule(card.visit_label)}</Text>
                   </View>
                   <View style={s.rewardPill}>
-                    <Text style={s.rewardPillText}>{card.stamp_count_required} = </Text>
+                    <Text style={[s.rewardPillText, s.rewardPillCount]}>{card.stamp_count_required} = </Text>
                     <Ionicons name="gift" size={12} color={Colors.goldDark} />
                     <Text style={s.rewardPillText} numberOfLines={1}> {card.reward_title}</Text>
                   </View>
@@ -644,7 +641,8 @@ const s = StyleSheet.create({
     lineHeight: 19,
     marginBottom: 14,
   },
-  dealRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 16 },
+  // Wraps: a long reward drops to its own line instead of being squeezed beside the earn rule
+  dealRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8, marginBottom: 16 },
   earnPill: {
     borderRadius: 14, paddingHorizontal: 10, paddingVertical: 6,
     backgroundColor: 'rgba(0,96,90,0.08)',
@@ -658,12 +656,14 @@ const s = StyleSheet.create({
     borderRadius: 14, paddingHorizontal: 10, paddingVertical: 6,
     backgroundColor: Colors.goldMuted,
     flexDirection: 'row', alignItems: 'center',
-    flexShrink: 1,
+    flexShrink: 1, maxWidth: '100%',
   },
   rewardPillText: {
     fontSize: 12, lineHeight: 16, includeFontPadding: false,
     fontFamily: FontFamily.bold, color: Colors.goldDark, flexShrink: 1,
   },
+  // The "10 = " never gives up room; only the reward's name shortens
+  rewardPillCount: { flexShrink: 0 },
   joinBtn: {
     flexDirection: 'row',
     alignItems: 'center',

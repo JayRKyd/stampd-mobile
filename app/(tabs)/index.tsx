@@ -31,6 +31,7 @@ import { consumeTourRequest, markTourDone } from '@/lib/tour';
 import { useSpecialsToday, tagLabel } from '@/lib/specials';
 import { useIsland, syncIslandFromServer } from '@/lib/island';
 import { IslandPicker } from '@/components/IslandPicker';
+import { useNewNotificationCount } from '@/lib/notificationsSeen';
 
 const SCREEN_W = Dimensions.get('window').width;
 const SCREEN_H = Dimensions.get('window').height;
@@ -49,6 +50,14 @@ type Membership = {
   last_stamp_at: string | null;
   merchants: { id: string; business_name: string; category: string; logo_url: string | null };
   loyalty_cards: { stamp_count_required: number; reward_title: string; stamp_icon: string | null; card_color: string | null; visit_label: string | null } | null;
+};
+
+// A reward earned and not yet used
+type ReadyReward = {
+  id: string;
+  reward_title: string;
+  membership_id: string | null;
+  merchants: { business_name: string; logo_url: string | null } | null;
 };
 
 type Profile = {
@@ -97,13 +106,22 @@ export default function HomeScreen() {
     const { data: { user } } = await supabase.auth.getUser();
     if (!user) return null;
 
-    const [{ data: prof }, { data: ms }] = await Promise.all([
+    const [{ data: prof }, { data: ms }, { data: rw }] = await Promise.all([
       supabase.from('users').select('first_name, last_name, personal_pin, created_at, island').eq('id', user.id).single(),
       supabase
         .from('memberships')
         .select(`id, current_stamps, total_stamps_earned, total_rewards_earned, last_stamp_at, merchants (id, business_name, category, logo_url), loyalty_cards (stamp_count_required, reward_title, stamp_icon, card_color, visit_label)`)
         .eq('user_id', user.id)
         .order('last_stamp_at', { ascending: false }),
+      // Rewards waiting to be used, soonest to expire first. If this read
+      // fails Home still shows, with the two counters in the gold card's place.
+      supabase
+        .from('rewards')
+        .select('id, reward_title, membership_id, merchants (business_name, logo_url)')
+        .eq('user_id', user.id)
+        .eq('status', 'pending')
+        .order('expires_at', { ascending: true })
+        .limit(20),
     ]);
 
     // The profile is the source of truth for the island; mirror it locally
@@ -112,6 +130,10 @@ export default function HomeScreen() {
     return {
       profile: prof as Profile,
       memberships: ((ms as any) ?? []) as Membership[],
+      ready: (((rw as any) ?? []) as ReadyReward[]).map(r => ({
+        ...r,
+        merchants: Array.isArray(r?.merchants) ? r.merchants[0] ?? null : r?.merchants ?? null,
+      })),
     };
   });
 
@@ -119,6 +141,10 @@ export default function HomeScreen() {
   // Never render a card whose merchant didn't resolve (a shop that's hidden,
   // deleted, or a stale pre-fix cache) — a null merchant here crashed Home.
   const memberships = (homeData?.memberships ?? []).filter(m => m.merchants);
+  // Missing from data cached by an older version of the app: reads as none
+  const readyRewards = (homeData?.ready ?? []).filter(r => r?.id);
+  const firstReady = readyRewards[0] ?? null;
+  const newNotifications = useNewNotificationCount();
 
   // First-run walkthrough: every time Home gains focus, check whether a tour
   // is queued (first run, or a "App tour" replay from Profile). useFocusEffect
@@ -329,15 +355,45 @@ export default function HomeScreen() {
           <View style={s.heyRow}>
             <Text style={s.hey}>Hey {greeting}</Text>
             <TouchableOpacity
-              onPress={() => router.navigate('/(tabs)/profile')}
+              style={s.bellBtn}
+              onPress={() => router.navigate('/notifications')}
               activeOpacity={0.7}
               hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+              accessibilityRole="button"
+              accessibilityLabel={newNotifications > 0 ? `Notifications, ${newNotifications} new` : 'Notifications'}
             >
-              <Ionicons name="menu" size={26} color="#fff" />
+              <Ionicons name="notifications-outline" size={20} color="#fff" />
+              {newNotifications > 0 && <View style={s.bellDot} />}
             </TouchableOpacity>
           </View>
 
-          {/* Stat cards */}
+          {/* A reward that is ready takes the counters' place until it is used */}
+          {firstReady ? (
+            <TouchableOpacity
+              style={s.readyCard}
+              activeOpacity={0.88}
+              onPress={() => (firstReady.membership_id
+                ? router.navigate(`/card/${firstReady.membership_id}`)
+                : router.navigate('/(tabs)/rewards'))}
+            >
+              <View style={s.readyLogo}>
+                {firstReady.merchants?.logo_url ? (
+                  <Image source={{ uri: firstReady.merchants.logo_url }} style={s.heroTileImg} contentFit="contain" transition={150} cachePolicy="memory-disk" />
+                ) : (
+                  <Ionicons name="gift" size={20} color={Colors.goldDark} />
+                )}
+              </View>
+              <View style={s.readyBody}>
+                <Text style={s.readyEyebrow}>READY TO USE</Text>
+                <Text style={s.readyTitle} numberOfLines={1}>Claim your {firstReady.reward_title}</Text>
+                <Text style={s.readySub} numberOfLines={1}>
+                  {firstReady.merchants?.business_name ?? 'Your reward'}
+                  {readyRewards.length > 1 ? ` · ${readyRewards.length - 1} more ready` : ''}
+                </Text>
+              </View>
+              <Ionicons name="chevron-forward" size={18} color="#2A1F04" />
+            </TouchableOpacity>
+          ) : (
           <View style={s.statsRow}>
             <View style={s.statCard}>
               <View style={s.statTop}>
@@ -354,6 +410,7 @@ export default function HomeScreen() {
               <Text style={s.statLabel}>Stamps</Text>
             </View>
           </View>
+          )}
 
           {/* Section header */}
           <View style={s.gsRow}>
@@ -768,6 +825,34 @@ const s = StyleSheet.create({
     marginBottom: 16,
   },
   hey: { fontSize: 26, fontFamily: FontFamily.extrabold, color: '#fff', letterSpacing: -0.5 },
+
+  // Bell: the way to notifications, with a gold dot when something is new
+  bellBtn: {
+    width: 40, height: 40, borderRadius: 20,
+    backgroundColor: 'rgba(255,255,255,0.12)',
+    borderWidth: 1, borderColor: 'rgba(255,255,255,0.2)',
+    alignItems: 'center', justifyContent: 'center',
+  },
+  bellDot: {
+    position: 'absolute', top: 7, right: 8,
+    width: 10, height: 10, borderRadius: 5,
+    backgroundColor: Colors.gold, borderWidth: 2, borderColor: J.teal,
+  },
+
+  // Gold card: a reward is waiting
+  readyCard: {
+    flexDirection: 'row', alignItems: 'center', gap: 12,
+    backgroundColor: Colors.gold, borderRadius: 16,
+    paddingVertical: 14, paddingHorizontal: 16, marginBottom: 22,
+  },
+  readyLogo: {
+    width: 44, height: 44, borderRadius: 12, backgroundColor: '#fff',
+    alignItems: 'center', justifyContent: 'center', overflow: 'hidden', flexShrink: 0,
+  },
+  readyBody: { flex: 1, minWidth: 0 },
+  readyEyebrow: { fontSize: 11, fontFamily: FontFamily.extrabold, color: '#2A1F04', letterSpacing: 1 },
+  readyTitle: { fontSize: 17, fontFamily: FontFamily.extrabold, color: '#2A1F04', letterSpacing: -0.3, marginTop: 1 },
+  readySub: { fontSize: 12, fontFamily: FontFamily.semibold, color: '#2A1F04', marginTop: 1 },
 
   statsRow: { flexDirection: 'row', gap: 12, marginBottom: 22 },
   statCard: {

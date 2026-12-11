@@ -20,7 +20,7 @@ type LiveNotification = {
 
 // The surfaces that show stamp/reward state — refreshed in place the instant
 // a notification lands, so the card animates without a manual pull-to-refresh.
-const LIVE_KEYS = ['home', 'my-cards', 'notifications', 'rewards', 'profile'];
+const LIVE_KEYS = ['home', 'my-cards', 'notifications', 'notif-latest', 'history', 'today-cards', 'rewards', 'profile'];
 // Dynamic per-id screens (open card / merchant detail) refreshed by prefix.
 const LIVE_KEY_PREFIXES = ['card-detail:', 'merchant:'];
 

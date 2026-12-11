@@ -10,7 +10,10 @@ import { useSpecialsToday } from '@/lib/specials';
 import { useIsland } from '@/lib/island';
 import { IslandPicker } from '@/components/IslandPicker';
 import { cardGradient, shadeColor } from '@/lib/cardColor';
-import { visitLabelWord } from '@/lib/visitLabel';
+import { earnRule } from '@/lib/visitLabel';
+import { LinearGradient } from 'expo-linear-gradient';
+import { SpecialTile } from '@/components/SpecialTile';
+import { useNewNotificationCount } from '@/lib/notificationsSeen';
 import { Colors, FontFamily, Palette as J, Spacing, Shadow } from '@/constants/theme';
 
 type Merchant = {
@@ -19,12 +22,16 @@ type Merchant = {
   category: string;
   address: string | null;
   logo_url: string | null;
+  // Optional: data cached by an older version of the app has none
+  cover_image_url?: string | null;
   merchant_type: 'business' | 'individual' | null;
   trade: string | null;
   workplace: string | null;
   loyalty_cards: { reward_title: string; card_color: string | null; stamp_count_required: number; visit_label: string | null }[];
 };
 
+// "Your spots" is added after All, ahead of Pros, once the person holds a card
+const YOUR_SPOTS = 'Your spots';
 const CATEGORIES = ['All', 'Pros', 'Food & Dining', 'Coffee & Drinks', 'Health & Wellness', 'Retail', 'Beauty & Salon', 'Entertainment'];
 
 const CATEGORY_ICONS: Record<string, string> = {
@@ -50,20 +57,34 @@ export default function DiscoverScreen() {
     const { data: { user } } = await supabase.auth.getUser();
     if (!user) return null;
 
-    const [{ data: ms }, { data }] = await Promise.all([
+    const [{ data: ms }, { data }, { data: rw }] = await Promise.all([
       supabase
         .from('memberships')
-        .select('merchants(id)')
+        .select('current_stamps, merchants(id)')
         .eq('user_id', user.id),
       supabase
         .from('merchants')
-        .select('id, business_name, category, address, logo_url, merchant_type, trade, workplace, loyalty_cards(reward_title, card_color, stamp_count_required, visit_label)')
+        .select('id, business_name, category, address, logo_url, cover_image_url, merchant_type, trade, workplace, loyalty_cards(reward_title, card_color, stamp_count_required, visit_label)')
         .eq('is_active', true)
         .eq('island', island)
         .order('business_name'),
+      // Rewards waiting to be used, to flag the shops they are at
+      supabase.from('rewards').select('merchant_id').eq('user_id', user.id).eq('status', 'pending'),
     ]);
 
+    // Stamps on the person's card at each shop, and rewards ready there
+    const stampsAt: Record<string, number> = {};
+    for (const m of ((ms ?? []) as any[])) {
+      if (m?.merchants?.id) stampsAt[m.merchants.id] = m.current_stamps ?? 0;
+    }
+    const readyAt: Record<string, number> = {};
+    for (const r of ((rw ?? []) as any[])) {
+      if (r?.merchant_id) readyAt[r.merchant_id] = (readyAt[r.merchant_id] ?? 0) + 1;
+    }
+
     return {
+      stampsAt,
+      readyAt,
       joinedIds: ((ms ?? []) as any[]).map(m => m.merchants?.id).filter(Boolean) as string[],
       merchants: ((data as any) ?? []) as Merchant[],
     };
@@ -71,12 +92,20 @@ export default function DiscoverScreen() {
 
   const merchants = dirData?.merchants ?? [];
   const joinedIds = dirData?.joinedIds ?? [];
+  // Both are missing from data cached by an older version of the app
+  const stampsAt: Record<string, number> = dirData?.stampsAt ?? {};
+  const readyAt: Record<string, number> = dirData?.readyAt ?? {};
+  const newNotifications = useNewNotificationCount();
+  const hasSpots = joinedIds.length > 0;
+  const categories = hasSpots ? ['All', YOUR_SPOTS, ...CATEGORIES.slice(1)] : CATEGORIES;
   const { specials } = useSpecialsToday();
   const specialMerchantIds = new Set(specials.map(sp => sp.merchant_id));
 
   const filtered = useMemo(() => {
     let results = merchants;
-    if (activeCategory === 'Pros') {
+    if (activeCategory === YOUR_SPOTS) {
+      results = results.filter(m => joinedIds.includes(m.id));
+    } else if (activeCategory === 'Pros') {
       results = results.filter(m => m.merchant_type === 'individual');
     } else if (activeCategory !== 'All') {
       results = results.filter(m => m.category === activeCategory);
@@ -89,8 +118,14 @@ export default function DiscoverScreen() {
         (m.category ?? '').toLowerCase().includes(q)
       );
     }
-    return results;
-  }, [search, activeCategory, merchants]);
+    // The places you already go lead the list; the rest keep their A to Z order
+    return [...results]
+      .map((m, order) => ({ m, order }))
+      .sort((a, b) =>
+        (joinedIds.includes(b.m.id) ? 1 : 0) - (joinedIds.includes(a.m.id) ? 1 : 0) || a.order - b.order)
+      .map(x => x.m);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [search, activeCategory, merchants, joinedIds.join(',')]);
 
   function initials(name: string) {
     return name.split(' ').slice(0, 2).map(w => w[0]?.toUpperCase() ?? '').join('');
@@ -101,35 +136,37 @@ export default function DiscoverScreen() {
       {/* Teal header */}
       <View style={[s.header, { paddingTop: insets.top + 12 }]}>
         <View style={s.headerRow}>
-          <View>
-            <TouchableOpacity
-              style={s.islandBtn}
-              onPress={() => setIslandOpen(true)}
-              activeOpacity={0.75}
-              hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
-              accessibilityLabel={`Island: ${islandName}. Change island`}
-            >
-              <Ionicons name="location" size={11} color="rgba(255,255,255,0.7)" />
-              <Text style={s.headerEyebrow}>{islandName}</Text>
-              <Ionicons name="chevron-down" size={11} color="rgba(255,255,255,0.7)" />
-            </TouchableOpacity>
-            <Text style={s.headerTitle}>Discover</Text>
-          </View>
+          {/* Same island pill as Home */}
+          <TouchableOpacity
+            style={s.islandBtn}
+            onPress={() => setIslandOpen(true)}
+            activeOpacity={0.75}
+            hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+            accessibilityLabel={`Island: ${islandName}. Change island`}
+          >
+            <Ionicons name="location" size={12} color="rgba(255,255,255,0.8)" />
+            <Text style={s.headerEyebrow}>{islandName}</Text>
+            <Ionicons name="chevron-down" size={12} color="rgba(255,255,255,0.8)" />
+          </TouchableOpacity>
           <TouchableOpacity
             style={s.headerBell}
             onPress={() => router.navigate('/notifications')}
             activeOpacity={0.7}
+            accessibilityRole="button"
+            accessibilityLabel={newNotifications > 0 ? `Notifications, ${newNotifications} new` : 'Notifications'}
           >
             <Ionicons name="notifications-outline" size={20} color="#fff" />
+            {newNotifications > 0 && <View style={s.bellDot} />}
           </TouchableOpacity>
         </View>
+        <Text style={s.headerTitle}>Discover</Text>
 
         {/* Search inside header */}
         <View style={s.searchBar}>
           <Ionicons name="search" size={17} color="#9AA5A3" />
           <TextInput
             style={s.searchInput}
-            placeholder="Search a merchant"
+            placeholder="Search businesses or what you need"
             placeholderTextColor="#9AA5A3"
             value={search}
             onChangeText={setSearch}
@@ -151,7 +188,7 @@ export default function DiscoverScreen() {
           style={s.chipsScroll}
           contentContainerStyle={s.chipsContent}
         >
-          {CATEGORIES.map(cat => {
+          {categories.map(cat => {
             const icon = CATEGORY_ICONS[cat];
             const active = activeCategory === cat;
             return (
@@ -168,39 +205,49 @@ export default function DiscoverScreen() {
                     color={active ? '#fff' : J.inkSoft}
                   />
                 )}
-                <Text style={[s.chipText, active && s.chipTextActive]}>{cat}</Text>
+                <Text style={[s.chipText, active && s.chipTextActive]}>
+                  {cat === YOUR_SPOTS ? `${cat} ${joinedIds.length}` : cat}
+                </Text>
               </TouchableOpacity>
             );
           })}
         </ScrollView>
-
-        {/* What's on today, one line, straight to the island view */}
-        {specials.length > 0 && (
-          <TouchableOpacity style={s.todayStrip} onPress={() => router.push('/today')} activeOpacity={0.85}>
-            <View style={s.todayStripIcon}>
-              <Ionicons name="megaphone" size={14} color={Colors.gold} />
-            </View>
-            <Text style={s.todayStripText}>
-              <Text style={s.todayStripCount}>{specials.length}</Text> {specials.length === 1 ? 'post' : 'posts'} on today
-            </Text>
-            <Text style={s.todayStripLink}>See what's on</Text>
-            <Ionicons name="chevron-forward" size={14} color="rgba(255,255,255,0.85)" />
-          </TouchableOpacity>
-        )}
-
-        {/* Results count */}
-        {!loading && (
-          <Text style={s.resultsLabel}>
-            {filtered.length} {filtered.length === 1 ? 'business' : 'businesses'}
-            {activeCategory !== 'All' ? ` in ${activeCategory}` : ` in ${islandName}`}
-          </Text>
-        )}
 
         {/* List */}
         <ScrollView
           showsVerticalScrollIndicator={false}
           contentContainerStyle={[s.list, { paddingBottom: insets.bottom + 100 }]}
         >
+          {/* What's on today: a row of posts to swipe, and the way to all of them */}
+          {specials.length > 0 && !search.trim() && activeCategory === 'All' && (
+            <View style={s.todayBlock}>
+              <View style={s.todayHead}>
+                <Text style={s.todayTitle}>On today</Text>
+                <TouchableOpacity onPress={() => router.push('/today')} activeOpacity={0.7} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+                  <Text style={s.todayLink}>See all {specials.length}</Text>
+                </TouchableOpacity>
+              </View>
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                style={s.todayScroll}
+                contentContainerStyle={s.todayScrollContent}
+              >
+                {specials.slice(0, 8).map(sp => (
+                  <SpecialTile key={sp.id} special={sp} width={122} onPress={() => router.push(`/special/${sp.id}`)} />
+                ))}
+              </ScrollView>
+            </View>
+          )}
+
+          {!loading && filtered.length > 0 && (
+            <Text style={s.resultsLabel}>
+              {filtered.length} {filtered.length === 1 ? 'business' : 'businesses'}
+              {activeCategory === 'All' ? ` in ${islandName}` : activeCategory === YOUR_SPOTS ? ` you collect at in ${islandName}` : ` in ${activeCategory} · ${islandName}`}
+              {hasSpots && activeCategory !== YOUR_SPOTS ? ' · your spots first' : ''}
+            </Text>
+          )}
+
           {loading ? (
             <View style={s.loader}>
               <ActivityIndicator color={J.teal} size="large" />
@@ -216,9 +263,11 @@ export default function DiscoverScreen() {
               <Text style={s.emptyBody}>
                 {search.trim()
                   ? `No results for "${search}". Try a different name`
+                  : activeCategory === YOUR_SPOTS
+                  ? `None of your spots are in ${islandName}. Switch islands to see them.`
                   : activeCategory !== 'All'
                   ? `No ${activeCategory === 'Pros' ? 'pros' : activeCategory.toLowerCase()} in ${islandName} yet`
-                  : 'Shops here are joining soon. Switch islands to browse elsewhere.'}
+                  : 'Businesses here are joining soon. Switch islands to browse elsewhere.'}
               </Text>
               {(search.trim() || activeCategory !== 'All') && (
                 <TouchableOpacity
@@ -246,6 +295,8 @@ export default function DiscoverScreen() {
             // stable fallback) drives the accents and the reward strip.
             const brand = cardGradient(card?.card_color, m.id.charCodeAt(0))[0];
             const dark = shadeColor(brand, 0.3);
+            const postedToday = specialMerchantIds.has(m.id);
+            const ready = readyAt[m.id] ?? 0;
 
             return (
               <TouchableOpacity
@@ -254,9 +305,26 @@ export default function DiscoverScreen() {
                 onPress={() => router.navigate(`/discover/${m.id}`)}
                 activeOpacity={0.92}
               >
-                <View style={s.cardInner}>
+                {/* The shop's own photo leads the card when it has one, under a
+                    light tint so every photo sits in the same set */}
+                {m.cover_image_url ? (
+                  <View style={s.cover}>
+                    <Image source={{ uri: m.cover_image_url }} style={StyleSheet.absoluteFillObject} contentFit="cover" transition={150} cachePolicy="memory-disk" />
+                    <LinearGradient
+                      colors={['rgba(6,37,31,0.28)', 'rgba(6,37,31,0.05)', 'rgba(6,37,31,0.45)']}
+                      locations={[0, 0.45, 1]}
+                      style={StyleSheet.absoluteFillObject}
+                    />
+                  </View>
+                ) : null}
+                {postedToday && m.cover_image_url && (
+                  <View style={[s.postedTag, s.postedTagOnCover]}>
+                    <Text style={s.postedTagText}>POSTED TODAY</Text>
+                  </View>
+                )}
+                <View style={[s.cardInner, m.cover_image_url ? s.cardInnerUnderCover : null]}>
                   {/* Logo */}
-                  <View style={s.logoWrap}>
+                  <View style={[s.logoWrap, m.cover_image_url ? s.logoWrapOnCover : null]}>
                     {m.logo_url ? (
                       <View style={[s.logoBox, isIndividual && s.logoBoxRound]}>
                         <Image source={{ uri: m.logo_url }} style={s.logoImg} contentFit={isIndividual ? 'cover' : 'contain'} transition={150} cachePolicy="memory-disk" />
@@ -271,12 +339,16 @@ export default function DiscoverScreen() {
                         <Ionicons name="checkmark" size={9} color="#fff" />
                       </View>
                     )}
-                    {/* Something's on at this shop today */}
-                    {specialMerchantIds.has(m.id) && <View style={s.todayDot} />}
                   </View>
 
                   {/* Info */}
                   <View style={s.cardInfo}>
+                    {/* With no photo to sit on, the tag goes above the name */}
+                    {postedToday && !m.cover_image_url && (
+                      <View style={[s.postedTag, s.postedTagInline]}>
+                        <Text style={s.postedTagText}>POSTED TODAY</Text>
+                      </View>
+                    )}
                     <Text style={s.cardName} numberOfLines={1}>{m.business_name}</Text>
                     <Text style={s.cardCategory} numberOfLines={1}>{subLine}</Text>
                     {m.address ? (
@@ -291,24 +363,34 @@ export default function DiscoverScreen() {
                 </View>
 
                 {/* Deal-math pills (Joyn style): earn rule + payoff */}
-                {card && (() => {
-                  const rawLabel = (card.visit_label ?? 'stamp').toLowerCase();
-                  const earnWord = rawLabel === 'stamp' ? 'visit' : visitLabelWord(card.visit_label, 1);
-                  return (
-                    <View style={s.cardFooter}>
-                      <View style={s.earnPill}>
-                        <Text style={s.earnPillText}>1 {earnWord} = 1 stamp</Text>
-                      </View>
-                      <View style={s.rewardPill}>
-                        <Text style={s.rewardPillText} numberOfLines={1}>
-                          {card.stamp_count_required} ={' '}
-                        </Text>
-                        <Ionicons name="gift" size={12} color={Colors.goldDark} />
-                        <Text style={s.rewardPillText} numberOfLines={1}> {card.reward_title}</Text>
-                      </View>
+                {card && isJoined ? (
+                  // A shop you collect at shows your own card, not the pitch
+                  <View style={s.cardFooter}>
+                    <View style={s.minePill}>
+                      <Text style={s.minePillText}>
+                        Your card · {Math.min(stampsAt[m.id] ?? 0, card.stamp_count_required)} of {card.stamp_count_required}
+                      </Text>
                     </View>
-                  );
-                })()}
+                    {ready > 0 && (
+                      <View style={s.readyPill}>
+                        <Text style={s.readyPillText}>{ready === 1 ? '1 reward ready' : `${ready} rewards ready`}</Text>
+                      </View>
+                    )}
+                  </View>
+                ) : card && (
+                  <View style={s.cardFooter}>
+                    <View style={s.earnPill}>
+                      <Text style={s.earnPillText}>{earnRule(card.visit_label)}</Text>
+                    </View>
+                    <View style={s.rewardPill}>
+                      <Text style={[s.rewardPillText, s.rewardPillCount]} numberOfLines={1}>
+                        {card.stamp_count_required} ={' '}
+                      </Text>
+                      <Ionicons name="gift" size={12} color={Colors.goldDark} />
+                      <Text style={s.rewardPillText} numberOfLines={1}> {card.reward_title}</Text>
+                    </View>
+                  </View>
+                )}
               </TouchableOpacity>
             );
           })}
@@ -327,22 +409,31 @@ const s = StyleSheet.create({
   header: { backgroundColor: J.teal, paddingHorizontal: 20, paddingBottom: 20 },
   headerRow: {
     flexDirection: 'row', justifyContent: 'space-between',
-    alignItems: 'flex-start', marginBottom: Spacing.lg,
+    alignItems: 'center', marginBottom: 12,
   },
-  islandBtn: { flexDirection: 'row', alignItems: 'center', gap: 4, marginBottom: 2, alignSelf: 'flex-start' },
+  islandBtn: {
+    flexDirection: 'row', alignItems: 'center', gap: 5,
+    height: 30, borderRadius: 15, paddingHorizontal: 12,
+    borderWidth: 1, borderColor: 'rgba(255,255,255,0.4)',
+  },
   headerEyebrow: {
-    fontSize: 12, fontFamily: FontFamily.semibold,
-    color: 'rgba(255,255,255,0.75)', letterSpacing: 0.4,
+    fontSize: 13, lineHeight: 17, includeFontPadding: false,
+    fontFamily: FontFamily.semibold, color: '#fff',
+  },
+  bellDot: {
+    position: 'absolute', top: 7, right: 8,
+    width: 10, height: 10, borderRadius: 5,
+    backgroundColor: Colors.gold, borderWidth: 2, borderColor: J.teal,
   },
   headerTitle: {
     fontSize: 30, fontFamily: FontFamily.extrabold,
-    color: '#fff', letterSpacing: -0.6, lineHeight: 34,
+    color: '#fff', letterSpacing: -0.6, lineHeight: 34, marginBottom: Spacing.lg,
   },
   headerBell: {
     width: 40, height: 40, borderRadius: 20,
     backgroundColor: 'rgba(255,255,255,0.12)',
     borderWidth: 1, borderColor: 'rgba(255,255,255,0.2)',
-    alignItems: 'center', justifyContent: 'center', marginTop: 2,
+    alignItems: 'center', justifyContent: 'center',
   },
 
   // Search (inside header)
@@ -381,8 +472,7 @@ const s = StyleSheet.create({
   // Results label
   resultsLabel: {
     fontSize: 12, fontFamily: FontFamily.medium,
-    color: J.inkSoft, paddingHorizontal: 20,
-    marginTop: Spacing.md, marginBottom: Spacing.sm,
+    color: J.inkSoft, marginBottom: Spacing.md,
   },
 
   // List
@@ -403,6 +493,29 @@ const s = StyleSheet.create({
 
   // Logo
   logoWrap: { position: 'relative' },
+  // Cover photo, and the pieces that sit on or under it
+  cover: { height: 96, backgroundColor: J.lineSoft },
+  cardInnerUnderCover: { paddingTop: 0 },
+  logoWrapOnCover: { marginTop: -18 },
+  postedTag: {
+    backgroundColor: Colors.gold, borderRadius: 10,
+    paddingHorizontal: 8, paddingVertical: 3,
+  },
+  postedTagOnCover: { position: 'absolute', top: 10, left: 10, zIndex: 2 },
+  postedTagInline: { alignSelf: 'flex-start', marginBottom: 4 },
+  postedTagText: { fontSize: 10, lineHeight: 13, includeFontPadding: false, fontFamily: FontFamily.extrabold, color: '#0C2E29', letterSpacing: 0.4 },
+  minePill: { backgroundColor: J.teal, borderRadius: 13, paddingHorizontal: 11, paddingVertical: 5 },
+  minePillText: { fontSize: 12, lineHeight: 16, includeFontPadding: false, fontFamily: FontFamily.bold, color: '#fff' },
+  readyPill: { backgroundColor: Colors.gold, borderRadius: 13, paddingHorizontal: 11, paddingVertical: 5 },
+  readyPillText: { fontSize: 12, lineHeight: 16, includeFontPadding: false, fontFamily: FontFamily.extrabold, color: '#2A1F04' },
+
+  // On today: a row of posts above the list
+  todayBlock: { marginBottom: 16 },
+  todayHead: { flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between', marginBottom: 10 },
+  todayTitle: { fontSize: 17, fontFamily: FontFamily.extrabold, color: J.ink, letterSpacing: -0.3 },
+  todayLink: { fontSize: 13, fontFamily: FontFamily.bold, color: J.teal },
+  todayScroll: { marginHorizontal: -20, flexGrow: 0 },
+  todayScrollContent: { paddingHorizontal: 20, gap: 10 },
   logoBox: {
     width: 56, height: 56, borderRadius: 14, overflow: 'hidden',
     backgroundColor: '#fff', borderWidth: 1, borderColor: J.line,
@@ -479,6 +592,8 @@ const s = StyleSheet.create({
     flexShrink: 1,
   },
   rewardPillText: { fontSize: 12, fontFamily: FontFamily.bold, color: Colors.goldDark, flexShrink: 1 },
+  // The "10 = " never gives up room; only the reward's name shortens
+  rewardPillCount: { flexShrink: 0 },
 
   // Empty state
   empty: { alignItems: 'center', paddingVertical: 60, gap: Spacing.sm },

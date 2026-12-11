@@ -125,7 +125,7 @@ export default function GiftCardScreen() {
           <Ionicons name="chevron-back" size={20} color={J.ink} />
         </TouchableOpacity>
         <View style={s.center}>
-          {isLoading ? <ActivityIndicator color="#fff" /> : <Text style={s.missing}>This gift card isn't yours to see.</Text>}
+          {isLoading ? <ActivityIndicator color="#fff" /> : <Text style={s.missing}>Can't show this gift card. Check your connection, or it may belong to someone else.</Text>}
         </View>
       </View>
     );
@@ -136,6 +136,12 @@ export default function GiftCardScreen() {
   const voided = card.status === 'void';
   const usedPct = card.amount_cents > 0 ? Math.round(((card.amount_cents - card.balance_cents) / card.amount_cents) * 100) : 0;
   const when = (iso: string) => new Date(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+  // The button to pay with the card stays on screen, under the scroll
+  const canPay = mine && card.status === 'active';
+  const spent = card.balance_cents !== card.amount_cents && !voided;
+  const goodUntil = card.status === 'unclaimed' ? 'Not claimed yet'
+    : card.expires_at ? `Good until ${new Date(card.expires_at).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}`
+    : 'No expiry';
   const eyebrow = mine
     ? (card.from_name ? `FROM ${card.from_name.toUpperCase()}` : 'YOUR GIFT CARD')
     : (card.for_name ? `FOR ${card.for_name.toUpperCase()}` : 'SENT BY YOU');
@@ -152,7 +158,8 @@ export default function GiftCardScreen() {
         </View>
       </View>
 
-      <ScrollView style={s.sheet} contentContainerStyle={[s.sheetContent, { paddingBottom: insets.bottom + 24 }]} showsVerticalScrollIndicator={false}>
+      <View style={s.sheet}>
+      <ScrollView style={{ flex: 1 }} contentContainerStyle={[s.sheetContent, { paddingBottom: canPay ? 24 : insets.bottom + 24 }]} showsVerticalScrollIndicator={false}>
         {/* the card */}
         <GiftCardFace
           card={card}
@@ -161,25 +168,16 @@ export default function GiftCardScreen() {
           amountNote={voided ? 'cancelled by the shop' : used ? 'used up' : card.balance_cents !== card.amount_cents ? `left of ${money(card.amount_cents)}` : undefined}
           dimmed={used || voided}
         />
-        {card.balance_cents !== card.amount_cents && !voided && (
-          <View style={s.barWrap}>
-            <View style={s.bar}><View style={[s.barFill, { width: `${usedPct}%` }]} /></View>
-            <Text style={s.barText}>{money(card.amount_cents - card.balance_cents)} of {money(card.amount_cents)} used</Text>
-          </View>
-        )}
-
-        {/* meta */}
-        <View style={s.metaRow}>
-          <View style={s.metaTile}>
-            <Text style={s.metaLabel}>{card.status === 'unclaimed' ? 'STATUS' : 'EXPIRES'}</Text>
-            <Text style={s.metaValue}>
-              {card.status === 'unclaimed' ? 'Not claimed yet'
-                : card.expires_at ? new Date(card.expires_at).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) : 'Never'}
+        {/* How much is used and how long it is good for, in one small card */}
+        <View style={s.barWrap}>
+          {spent && <View style={s.bar}><View style={[s.barFill, { width: `${usedPct}%` }]} /></View>}
+          <View style={s.factsRow}>
+            <Text style={s.barText}>
+              {spent
+                ? `${money(card.amount_cents - card.balance_cents)} of ${money(card.amount_cents)} used`
+                : voided ? 'Cancelled by the shop' : `All ${money(card.amount_cents)} still to spend`}
             </Text>
-          </View>
-          <View style={s.metaTile}>
-            <Text style={s.metaLabel}>USE IT AT</Text>
-            <Text style={s.metaValue} numberOfLines={1}>{card.business_name} only</Text>
+            <Text style={s.barText}>{goodUntil}</Text>
           </View>
         </View>
 
@@ -229,13 +227,19 @@ export default function GiftCardScreen() {
           </>
         )}
 
-        {mine && card.status === 'active' && (
+      </ScrollView>
+
+      {/* Pinned: it must not sink under the history as the card gets used */}
+      {canPay && (
+        <View style={[s.payBar, { paddingBottom: insets.bottom + 14 }]}>
           <TouchableOpacity style={s.primary} onPress={() => setCodeOpen(true)} activeOpacity={0.85}>
             <Ionicons name="key-outline" size={18} color="#fff" />
-            <Text style={s.primaryText}>Show code to redeem</Text>
+            <Text style={s.primaryText}>Show code to pay with it</Text>
           </TouchableOpacity>
-        )}
-      </ScrollView>
+          <Text style={s.payHint}>A fresh code every minute. Staff type it at the counter.</Text>
+        </View>
+      )}
+      </View>
 
       <CodeModal card={card} visible={codeOpen} onClose={() => setCodeOpen(false)} />
     </View>
@@ -245,12 +249,18 @@ export default function GiftCardScreen() {
 const s = StyleSheet.create({
   root: { flex: 1, backgroundColor: J.teal },
   center: { flex: 1, alignItems: 'center', justifyContent: 'center' },
-  missing: { fontSize: 14, fontFamily: FontFamily.medium, color: 'rgba(255,255,255,0.8)' },
+  missing: { fontSize: 14, fontFamily: FontFamily.medium, color: 'rgba(255,255,255,0.8)', textAlign: 'center', lineHeight: 21, paddingHorizontal: 40 },
   header: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 20, paddingBottom: 18 },
   backBtn: { width: 36, height: 36, borderRadius: 18, backgroundColor: J.cream, alignItems: 'center', justifyContent: 'center' },
   headerTitle: { fontSize: 20, fontFamily: FontFamily.extrabold, color: '#fff', letterSpacing: -0.4 },
   headerSub: { fontSize: 11, fontFamily: FontFamily.bold, color: 'rgba(255,255,255,0.7)', letterSpacing: 0.8, marginTop: 2 },
-  sheet: { flex: 1, backgroundColor: J.cream, borderTopLeftRadius: 24, borderTopRightRadius: 24 },
+  sheet: { flex: 1, backgroundColor: J.cream, borderTopLeftRadius: 24, borderTopRightRadius: 24, overflow: 'hidden' },
+  factsRow: { flexDirection: 'row', justifyContent: 'space-between', gap: 12 },
+  payBar: {
+    paddingHorizontal: 20, paddingTop: 14, gap: 8, backgroundColor: J.cream,
+    borderTopWidth: 1, borderTopColor: J.line,
+  },
+  payHint: { fontSize: 12, fontFamily: FontFamily.regular, color: J.inkSoft, textAlign: 'center' },
   sheetContent: { padding: 20, gap: 14 },
 
   card: { borderRadius: 22, padding: 20, gap: 16, ...Shadow.md },

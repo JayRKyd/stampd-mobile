@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import {
   View, Text, StyleSheet, ScrollView, TouchableOpacity,
-  Modal, Dimensions, ActivityIndicator, Switch,
+  Dimensions, ActivityIndicator,
 } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -14,10 +14,16 @@ import { getStampIcon } from '@/lib/stampIcons';
 import { cardGradient, heroGradient } from '@/lib/cardColor';
 import { StampCard } from '@/components/StampCard';
 import { TodayAt } from '@/components/TodayAt';
+import { PinSheet } from '@/components/PinSheet';
+import { RedeemSheet, type RedeemReward } from '@/components/RedeemSheet';
+import { earnRule, visitLabelWord } from '@/lib/visitLabel';
 import { useMyGiftCards, money } from '@/lib/giftCards';
 import { useSpecialsToday, specialForMerchant } from '@/lib/specials';
 
 const { width } = Dimensions.get('window');
+
+// Text and icons on gold
+const CLAIM_INK = '#2A1F04';
 
 type RewardTier = {
   id: string;
@@ -62,43 +68,6 @@ type Reward = {
   expires_at: string;
 };
 
-// ── Reward Modal ─────────────────────────────────────────────────────────────
-
-function RewardModal({ visible, reward, merchantName, onClose }: {
-  visible: boolean; reward: Reward | null; merchantName: string; onClose: () => void;
-}) {
-  // Edge-to-edge on Android: pad past the system nav bar
-  const insets = useSafeAreaInsets();
-  if (!reward) return null;
-  const expires = new Date(reward.expires_at).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
-  return (
-    <Modal visible={visible} animationType="slide" transparent onRequestClose={onClose}>
-      <TouchableOpacity style={s.modalOverlay} activeOpacity={1} onPress={onClose}>
-        <TouchableOpacity
-          activeOpacity={1}
-          style={[s.modalSheet, { gap: Spacing.lg, paddingBottom: Math.max(insets.bottom, 12) + 24 }]}
-        >
-          <View style={s.modalHandle} />
-          <View style={s.rewardIconBox}>
-            <Ionicons name="gift-outline" size={32} color={Colors.gold} />
-          </View>
-          <Text style={s.modalTitle}>You earned a reward!</Text>
-          <Text style={s.modalSub}>Show this screen to {merchantName} to redeem</Text>
-          <LinearGradient colors={[Colors.gold, Colors.goldDark]} style={s.voucherCard} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }}>
-            <View style={s.voucherGloss} />
-            <Text style={s.voucherFrom}>{merchantName}</Text>
-            <Text style={s.voucherReward}>{reward.reward_title}</Text>
-            <Text style={s.voucherExpiry}>Expires {expires}</Text>
-          </LinearGradient>
-          <TouchableOpacity style={s.doneBtn} onPress={onClose}>
-            <Text style={s.doneBtnText}>Done</Text>
-          </TouchableOpacity>
-        </TouchableOpacity>
-      </TouchableOpacity>
-    </Modal>
-  );
-}
-
 // ── Main Screen ──────────────────────────────────────────────────────────────
 
 export default function CardDetailScreen() {
@@ -106,7 +75,9 @@ export default function CardDetailScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
 
-  const [rewardVisible, setRewardVisible] = useState(false);
+  // The rewards on show in the redeem sheet, as they were when it opened
+  const [redeeming, setRedeeming] = useState<RedeemReward[] | null>(null);
+  const [pinVisible, setPinVisible] = useState(false);
 
   // Cached like the tab screens: last-known card renders instantly (and
   // offline) while a fresh fetch runs. Fetcher returns null on failure so
@@ -115,6 +86,9 @@ export default function CardDetailScreen() {
     membership: Membership;
     events: StampEvent[];
     pendingReward: Reward | null;
+    // Optional: data cached by an older version of the app has no count
+    pendingCount?: number;
+    pendingRewards?: Reward[];
   }>(`card-detail:${id}`, async () => {
     try {
       const { data: { session } } = await supabase.auth.getSession();
@@ -148,13 +122,17 @@ export default function CardDetailScreen() {
           .eq('membership_id', id).order('created_at', { ascending: false }).limit(50),
         supabase.from('rewards').select('id, reward_title, status, created_at, expires_at')
           .eq('membership_id', id).eq('status', 'pending')
-          .order('created_at', { ascending: false }).limit(1).maybeSingle(),
+          // Soonest to expire first: that is the one the claim button opens
+          .order('expires_at', { ascending: true }).limit(20),
       ]);
+      const pending = (rwRes.data ?? []) as Reward[];
 
       return {
         membership: { ...m, loyalty_cards: { ...(m as any).loyalty_cards, reward_tiers: tiers } } as unknown as Membership,
         events: evRes.data ?? [],
-        pendingReward: rwRes.data ?? null,
+        pendingReward: pending[0] ?? null,
+        pendingCount: pending.length,
+        pendingRewards: pending,
       };
     } catch {
       return null;
@@ -179,8 +157,11 @@ export default function CardDetailScreen() {
   }
   const events = data?.events ?? [];
   const pendingReward = data?.pendingReward ?? null;
+  const pendingCount = data?.pendingCount ?? (pendingReward ? 1 : 0);
+  // Soonest to expire first. Data cached by an older version has only the one.
+  const pendingRewards = data?.pendingRewards ?? (pendingReward ? [pendingReward] : []);
 
-  if (!membership) {
+  if (!membership || !membership.merchants) {
     return (
       <View style={s.loadingScreen}>
         {isLoading ? (
@@ -213,40 +194,56 @@ export default function CardDetailScreen() {
   const heroBg = heroGradient(cardColor);
   const EventStampIcon = getStampIcon(stampIcon);
 
-  function methodLabel(m: StampEvent['method']) {
-    if (m === 'phone_number') return 'Via phone number';
-    if (m === 'personal_pin') return 'Via your PIN';
-    return 'Via merchant PIN';
+  // History is grouped by the card each stamp went onto. Events arrive newest
+  // first and stamp_number restarts on every new card, so a number that goes
+  // UP as we walk back in time means we have crossed into the card before.
+  const cardRuns: StampEvent[][] = [];
+  events.forEach((ev, i) => {
+    const newer = events[i - 1];
+    if (!newer || ev.stamp_number > newer.stamp_number) cardRuns.push([ev]);
+    else cardRuns[cardRuns.length - 1].push(ev);
+  });
+  // With stamps on the card, the newest run is the card in hand. With none, the
+  // newest run is a card that has already been filled.
+  const hasOpenCard = current_stamps > 0;
+  const groupedEvents = cardRuns.map((items, i) => {
+    const filled = !(hasOpenCard && i === 0);
+    const label = !filled ? 'This card'
+      : i === (hasOpenCard ? 1 : 0) ? (hasOpenCard ? 'Card before' : 'Last card')
+      : 'Earlier card';
+    return { label, items, filled };
+  });
+
+  function when(iso: string) {
+    const d = new Date(iso);
+    const date = d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+    const time = d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+    return `${date} · ${time}`;
   }
 
-  // Group events by date
-  const todayStr = new Date().toDateString();
-  const yesterdayStr = new Date(Date.now() - 86400000).toDateString();
-  const groupedEvents: { label: string; items: StampEvent[] }[] = [];
-  events.forEach(ev => {
-    const d = new Date(ev.created_at);
-    const key = d.toDateString();
-    const label = key === todayStr ? 'Today'
-      : key === yesterdayStr ? 'Yesterday'
-      : d.toLocaleDateString('en-US', { day: 'numeric', month: 'long' });
-    const existing = groupedEvents.find(g => g.label === label);
-    if (existing) existing.items.push(ev);
-    else groupedEvents.push({ label, items: [ev] });
-  });
+  // What the card asks for, in words: "1 cut = 1 stamp", "Free Haircut after 7 stamps"
+  const tiers = [...(loyalty_cards?.reward_tiers ?? [])].sort((a, b) => a.stamp_threshold - b.stamp_threshold);
+  const getLines = tiers.length > 0
+    ? tiers.map(t => `${t.reward_title} at ${t.stamp_threshold} ${t.stamp_threshold === 1 ? 'stamp' : 'stamps'}`)
+    : rewardTitle ? [`${rewardTitle} after ${totalRequired} ${totalRequired === 1 ? 'stamp' : 'stamps'}`] : [];
+  const shownStamps = Math.min(current_stamps, totalRequired);
+  const unitWord = /^\s*[$\d]/.test(loyalty_cards?.visit_label ?? '') ? null : loyalty_cards?.visit_label;
+  const nextStampLine = shownStamps < totalRequired
+    ? `Your next stamp is number ${shownStamps + 1} of ${totalRequired}.`
+    : undefined;
+  const earnedWith = `with ${totalRequired} ${visitLabelWord(unitWord, totalRequired)}`;
+  const progressLine = `${shownStamps} of ${totalRequired} ${visitLabelWord(unitWord, totalRequired)} so far.`;
+
+  const claimSub = pendingReward
+    ? `${pendingCount > 1 ? `${pendingCount} rewards ready · first expires` : 'Ready now · expires'} ${
+        new Date(pendingReward.expires_at).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}`
+    : '';
 
   return (
     <View style={[s.root, { backgroundColor: heroBg[1] }]}>
 
-      {/* ── Hero gradient ──────────────────────────── */}
-      <LinearGradient
-        colors={heroBg}
-        start={{ x: 0, y: 0 }}
-        end={{ x: 0, y: 1 }}
-        style={[s.hero, { paddingTop: insets.top + 14 }]}
-      >
-        {/* Radial glow behind card — mimics the reference's center light */}
-        <View style={[s.glowOrb, { backgroundColor: cardColor }]} />
-        {/* Nav row */}
+      {/* Nav row: stays put while the card and its history scroll under it */}
+      <View style={[s.navBar, { paddingTop: insets.top + 14, backgroundColor: heroBg[0] }]}>
         <View style={s.nav}>
           <View style={{ width: 36 }} />
           <Text style={s.navTitle} numberOfLines={1}>{merchants.business_name}</Text>
@@ -262,6 +259,25 @@ export default function CardDetailScreen() {
             <Ionicons name="close" size={16} color="rgba(255,255,255,0.85)" />
           </TouchableOpacity>
         </View>
+      </View>
+
+      {/* One scroll for the whole screen: the hero holds enough buttons now
+          that a fixed hero would leave the history a sliver on a small phone */}
+      <ScrollView
+        showsVerticalScrollIndicator={false}
+        bounces={false}
+        overScrollMode="never"
+        contentContainerStyle={s.scroll}
+      >
+      {/* ── Hero gradient ──────────────────────────── */}
+      <LinearGradient
+        colors={heroBg}
+        start={{ x: 0, y: 0 }}
+        end={{ x: 0, y: 1 }}
+        style={s.hero}
+      >
+        {/* Radial glow behind card — mimics the reference's center light */}
+        <View style={[s.glowOrb, { backgroundColor: cardColor }]} />
 
         {/* Floating loyalty card — same shared card as the wallet */}
         <View style={s.floatingCardWrap}>
@@ -276,42 +292,67 @@ export default function CardDetailScreen() {
             logoUrl={merchants.logo_url}
             stampIcon={stampIcon}
             visitLabel={loyalty_cards?.visit_label}
+            readyCount={pendingCount}
+            showCount
           />
         </View>
 
-        {/* Action buttons */}
-        <View style={s.actions}>
-          <TouchableOpacity
-            style={s.action}
-            onPress={() => pendingReward && setRewardVisible(true)}
-            activeOpacity={pendingReward ? 0.75 : 0.5}
-          >
-            <View style={[s.actionCircle, pendingReward && s.actionCircleGold]}>
-              <Ionicons name="ribbon-outline" size={24} color={pendingReward ? Colors.gold : '#fff'} />
+        {/* A reward that is ready is the main thing to do on this screen */}
+        {pendingReward && (
+          <TouchableOpacity style={s.claim} onPress={() => setRedeeming(pendingRewards)} activeOpacity={0.85}>
+            <Ionicons name="gift" size={22} color={CLAIM_INK} />
+            <View style={s.claimText}>
+              <Text style={s.claimTitle} numberOfLines={1}>Claim your {pendingReward.reward_title}</Text>
+              <Text style={s.claimSub} numberOfLines={1}>{claimSub}</Text>
             </View>
-            <Text style={[s.actionLabel, !pendingReward && { opacity: 0.5 }]}>
-              {pendingReward ? 'Claim Now' : 'Reward'}
-            </Text>
+            <Ionicons name="chevron-forward" size={18} color={CLAIM_INK} />
           </TouchableOpacity>
+        )}
 
+        {/* The PIN, without leaving the card: it is how the next stamp is earned */}
+        <TouchableOpacity style={s.pinBtn} onPress={() => setPinVisible(true)} activeOpacity={0.85}>
+          <View style={s.pinBtnIcon}>
+            <Ionicons name="key-outline" size={17} color={J.teal} />
+          </View>
+          <View style={s.claimText}>
+            <Text style={s.pinBtnTitle}>Show my PIN</Text>
+            <Text style={s.pinBtnSub} numberOfLines={1}>Say it when you pay to get your next stamp</Text>
+          </View>
+          <Ionicons name="chevron-forward" size={18} color={J.inkSoft} />
+        </TouchableOpacity>
+
+        {/* Shop details, and the switch for this shop's posts */}
+        <View style={s.chips}>
           <TouchableOpacity
-            style={s.action}
+            style={s.chip}
             // replace, not push: card <-> merchant details are siblings, and
             // stacking copies traps users in a long chain of back-presses
             onPress={() => router.replace(`/discover/${merchants.id}`)}
             activeOpacity={0.75}
           >
-            <View style={s.actionCircle}>
-              <Ionicons name="storefront-outline" size={22} color="#fff" />
+            <Ionicons name="storefront-outline" size={17} color="#fff" />
+            <Text style={s.chipText}>Shop details</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={s.chip}
+            onPress={() => toggleMuted(!isMuted)}
+            activeOpacity={0.75}
+            accessibilityRole="switch"
+            accessibilityState={{ checked: !isMuted }}
+            accessibilityLabel="Posts from this shop"
+            accessibilityHint="Specials and updates, at most one a day. Other shops aren't affected."
+          >
+            <Ionicons name={isMuted ? 'notifications-off-outline' : 'notifications-outline'} size={17} color="#fff" />
+            <Text style={s.chipText}>Posts</Text>
+            <View style={[s.toggle, !isMuted && s.toggleOn]}>
+              <View style={[s.toggleKnob, !isMuted && s.toggleKnobOn]} />
             </View>
-            <Text style={s.actionLabel}>Details</Text>
           </TouchableOpacity>
         </View>
       </LinearGradient>
 
       {/* ── White bottom sheet ─────────────────────── */}
-      <View style={s.sheet}>
-        <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={[s.sheetScroll, { paddingBottom: insets.bottom + 32 }]}>
+      <View style={[s.sheet, s.sheetScroll, { paddingBottom: insets.bottom + 32 }]}>
 
           {/* A gift card at this shop: the balance, and the way to the code */}
           {giftCard && (
@@ -333,22 +374,44 @@ export default function CardDetailScreen() {
             </View>
           )}
 
-          {/* Stats */}
+          {/* Stats, on one line */}
           <View style={s.statsRow}>
-            <View style={s.statCol}>
+            <Text style={s.stat}>
               <Text style={s.statNum}>{membership.total_stamps_earned}</Text>
-              <Text style={s.statLabel}>Total{'\n'}Stamps</Text>
-            </View>
-            <View style={s.statDivider} />
-            <View style={s.statCol}>
+              {membership.total_stamps_earned === 1 ? ' stamp' : ' stamps'}
+            </Text>
+            <Text style={s.stat}>
               <Text style={s.statNum}>{membership.total_rewards_earned}</Text>
-              <Text style={s.statLabel}>Rewards{'\n'}Earned</Text>
+              {membership.total_rewards_earned === 1 ? ' reward' : ' rewards'}
+            </Text>
+            <Text style={s.stat}>since <Text style={s.statNum}>{memberSince}</Text></Text>
+          </View>
+
+          {/* The rules of this card, as plain facts */}
+          <Text style={[s.groupLabel, s.groupLabelFirst]}>How this card works</Text>
+          <View style={s.facts}>
+            <View style={s.factRow}>
+              <Text style={s.factLabel}>You earn</Text>
+              <Text style={s.factValue}>{earnRule(loyalty_cards?.visit_label)}</Text>
             </View>
-            <View style={s.statDivider} />
-            <View style={s.statCol}>
-              <Text style={[s.statNum, { fontSize: 13, letterSpacing: 0 }]}>{memberSince}</Text>
-              <Text style={s.statLabel}>Member{'\n'}Since</Text>
+            {getLines.length > 0 && (
+              <View style={s.factRow}>
+                <Text style={s.factLabel}>You get</Text>
+                <View style={s.factValues}>
+                  {getLines.map(line => <Text key={line} style={s.factLine}>{line}</Text>)}
+                </View>
+              </View>
+            )}
+            <View style={[s.factRow, !loyalty_cards?.reward_description && s.factRowLast]}>
+              <Text style={s.factLabel}>Good at</Text>
+              <Text style={s.factValue}>{merchants.business_name}</Text>
             </View>
+            {loyalty_cards?.reward_description ? (
+              <View style={[s.factRow, s.factRowLast]}>
+                <Text style={s.factLabel}>Details</Text>
+                <Text style={s.factValue}>{loyalty_cards.reward_description}</Text>
+              </View>
+            ) : null}
           </View>
 
           {/* Stamp history */}
@@ -360,46 +423,61 @@ export default function CardDetailScreen() {
               <Text style={s.emptyTitle}>No stamps yet</Text>
               <Text style={s.emptyBody}>Your stamp history will appear here after your first visit</Text>
             </View>
-          ) : groupedEvents.map(group => (
-            <View key={group.label} style={s.group}>
-              <Text style={s.groupLabel}>{group.label}</Text>
-              {group.items.map(ev => {
-                const d = new Date(ev.created_at);
-                const timeStr = d.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });
-                return (
-                  <View key={ev.id} style={s.eventRow}>
-                    <View style={[s.eventIcon, { backgroundColor: `${cardColor}15` }]}>
-                      <EventStampIcon size={18} strokeWidth={2} color={cardColor} />
+          ) : groupedEvents.map((group, g) => {
+            // The stamp that filled a card is the newest one in its run
+            const top = group.items[0];
+            const showFilled = group.filled && top.stamp_number >= totalRequired;
+            return (
+              <View key={top.id} style={s.group}>
+                {/* The gold line sits between two cards: above the card it closed */}
+                {showFilled && (
+                  <View style={s.filledRow}>
+                    <View style={s.filledIcon}>
+                      <Ionicons name="gift" size={17} color={CLAIM_INK} />
                     </View>
                     <View style={s.eventBody}>
-                      <Text style={s.eventTitle}>Stamp #{ev.stamp_number} earned</Text>
-                      <Text style={s.eventSub}>{methodLabel(ev.method)} · {timeStr}</Text>
+                      <Text style={s.eventTitle}>Card filled{rewardTitle ? `: ${rewardTitle} earned` : ''}</Text>
+                      <Text style={s.eventSub}>{when(top.created_at)}</Text>
                     </View>
-                    <Text style={[s.eventBadge, { color: cardColor }]}>+1</Text>
                   </View>
-                );
-              })}
-            </View>
-          ))}
-
-          {/* Mute this shop's posts without leaving the app */}
-          <View style={s.muteRow}>
-            <View style={{ flex: 1, minWidth: 0 }}>
-              <Text style={s.muteTitle}>Posts from this shop</Text>
-              <Text style={s.muteSub}>Specials and updates, at most one a day. Other shops aren't affected.</Text>
-            </View>
-            <Switch
-              value={!isMuted}
-              onValueChange={(on) => toggleMuted(!on)}
-              trackColor={{ false: 'rgba(26,43,42,0.18)', true: J.teal }}
-              thumbColor="#fff"
-            />
-          </View>
-        </ScrollView>
+                )}
+                <Text style={s.groupLabel}>{group.label}</Text>
+                {group.items.map(ev => (
+                  <View key={ev.id} style={s.eventRow}>
+                    <View style={[s.eventIcon, { backgroundColor: `${cardColor}15` }]}>
+                      <EventStampIcon size={17} strokeWidth={2} color={cardColor} />
+                    </View>
+                    <View style={s.eventBody}>
+                      <Text style={s.eventTitle}>
+                        {ev.stamp_number <= totalRequired
+                          ? `Stamp ${ev.stamp_number} of ${totalRequired}`
+                          : `Stamp ${ev.stamp_number}`}
+                      </Text>
+                      <Text style={s.eventSub}>{when(ev.created_at)}</Text>
+                    </View>
+                  </View>
+                ))}
+              </View>
+            );
+          })}
       </View>
+      </ScrollView>
 
-      <RewardModal visible={rewardVisible} reward={pendingReward}
-        merchantName={merchants.business_name} onClose={() => setRewardVisible(false)} />
+      <RedeemSheet
+        rewards={redeeming}
+        shopName={merchants.business_name}
+        logoUrl={merchants.logo_url}
+        earnedWith={earnedWith}
+        pendingIds={pendingRewards.map(r => r.id)}
+        progressLine={progressLine}
+        onClose={() => setRedeeming(null)}
+      />
+      <PinSheet
+        visible={pinVisible}
+        onClose={() => setPinVisible(false)}
+        shopName={merchants.business_name}
+        nextStampLine={nextStampLine}
+      />
     </View>
   );
 }
@@ -431,7 +509,9 @@ const s = StyleSheet.create({
   offlineBackText: { fontSize: 13, fontFamily: FontFamily.medium, color: 'rgba(255,255,255,0.55)' },
 
   // Hero
-  hero: { paddingHorizontal: 24, paddingBottom: 28, overflow: 'hidden' },
+  navBar: { paddingHorizontal: 24 },
+  scroll: { flexGrow: 1 },
+  hero: { paddingHorizontal: 24, paddingTop: 4, paddingBottom: 36, overflow: 'hidden' },
   glowOrb: {
     position: 'absolute',
     alignSelf: 'center',
@@ -441,7 +521,7 @@ const s = StyleSheet.create({
     borderRadius: 140,
     opacity: 0.18,
   },
-  nav: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 24 },
+  nav: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 },
   navTitle: { fontSize: 16, fontFamily: FontFamily.semibold, color: 'rgba(255,255,255,0.9)', flex: 1, textAlign: 'center' },
   closeBtn: {
     width: 36, height: 36, borderRadius: 18,
@@ -459,29 +539,48 @@ const s = StyleSheet.create({
     elevation: 18,
   },
 
-  // Action buttons
-  actions: { flexDirection: 'row', justifyContent: 'space-around', marginTop: 28 },
-  action: { alignItems: 'center', gap: 8 },
-  actionCircle: {
-    width: 62, height: 62, borderRadius: 31,
-    backgroundColor: 'rgba(255,255,255,0.15)',
-    borderWidth: 1.5,
-    borderColor: 'rgba(255,255,255,0.28)',
+  // Claim button: gold, full width, only when a reward is waiting
+  claim: {
+    flexDirection: 'row', alignItems: 'center', gap: 12,
+    backgroundColor: Colors.gold, borderRadius: 18,
+    paddingHorizontal: 16, paddingVertical: 13, marginTop: 14,
+  },
+  claimText: { flex: 1, minWidth: 0 },
+  claimTitle: { fontSize: 15, fontFamily: FontFamily.extrabold, color: CLAIM_INK, letterSpacing: -0.2 },
+  claimSub: { fontSize: 12, fontFamily: FontFamily.semibold, color: CLAIM_INK, opacity: 0.8, marginTop: 1 },
+
+  // Show my PIN: white, so it reads as the standing action under the gold one
+  pinBtn: {
+    flexDirection: 'row', alignItems: 'center', gap: 12,
+    backgroundColor: '#fff', borderRadius: 18,
+    paddingHorizontal: 16, paddingVertical: 13, marginTop: 12,
+  },
+  pinBtnIcon: {
+    width: 34, height: 34, borderRadius: 17, backgroundColor: 'rgba(0,96,90,0.10)',
     alignItems: 'center', justifyContent: 'center',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.18,
-    shadowRadius: 6,
-    elevation: 3,
   },
-  actionCircleGold: {
-    borderColor: 'rgba(212,168,67,0.6)',
+  pinBtnTitle: { fontSize: 15, fontFamily: FontFamily.extrabold, color: J.ink, letterSpacing: -0.2 },
+  pinBtnSub: { fontSize: 12, fontFamily: FontFamily.medium, color: J.inkSoft, marginTop: 1 },
+
+  // Shop details and the posts switch, side by side
+  chips: { flexDirection: 'row', gap: 10, marginTop: 12 },
+  chip: {
+    flex: 1, height: 44, borderRadius: 22,
+    flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8,
+    backgroundColor: 'rgba(255,255,255,0.12)',
   },
-  actionLabel: { fontSize: 12, fontFamily: FontFamily.medium, color: 'rgba(255,255,255,0.8)' },
+  chipText: { fontSize: 13, lineHeight: 17, includeFontPadding: false, fontFamily: FontFamily.bold, color: '#fff' },
+  toggle: {
+    width: 32, height: 18, borderRadius: 9, padding: 2,
+    backgroundColor: 'rgba(255,255,255,0.25)', justifyContent: 'center',
+  },
+  toggleOn: { backgroundColor: '#3FA89B' },
+  toggleKnob: { width: 14, height: 14, borderRadius: 7, backgroundColor: '#fff' },
+  toggleKnobOn: { alignSelf: 'flex-end' },
 
   // Bottom sheet
   sheet: {
-    flex: 1, backgroundColor: '#fff',
+    flexGrow: 1, backgroundColor: '#fff',
     borderTopLeftRadius: 28, borderTopRightRadius: 28,
     marginTop: -20,
   },
@@ -489,14 +588,13 @@ const s = StyleSheet.create({
 
   // Stats
   statsRow: {
-    flexDirection: 'row', paddingVertical: 20,
+    flexDirection: 'row', justifyContent: 'space-between',
+    paddingTop: 6, paddingBottom: 16,
     borderBottomWidth: 1, borderBottomColor: Colors.borderLight,
-    marginBottom: 24,
+    marginBottom: 4,
   },
-  statCol: { flex: 1, alignItems: 'center', gap: 4 },
-  statNum: { fontSize: 22, fontFamily: FontFamily.extrabold, color: J.ink, letterSpacing: -0.5 },
-  statLabel: { fontSize: 10, fontFamily: FontFamily.medium, color: J.inkSoft, textTransform: 'uppercase', letterSpacing: 0.4, textAlign: 'center' },
-  statDivider: { width: 1, backgroundColor: Colors.borderLight, alignSelf: 'stretch', marginVertical: 4 },
+  stat: { fontSize: 13, fontFamily: FontFamily.medium, color: J.inkSoft },
+  statNum: { fontSize: 15, fontFamily: FontFamily.extrabold, color: J.ink },
 
   // Success
   successBanner: {
@@ -506,18 +604,6 @@ const s = StyleSheet.create({
   },
   successText: { fontSize: 13, fontFamily: FontFamily.semibold, color: Colors.success },
 
-  // History groups
-  muteRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 14,
-    backgroundColor: '#fff',
-    borderRadius: 18,
-    padding: 16,
-    borderWidth: 1,
-    borderColor: J.lineSoft,
-    marginTop: 4,
-  },
   giftRow: {
     flexDirection: 'row', alignItems: 'center', gap: 12,
     backgroundColor: '#fff', borderRadius: 18, padding: 14, marginBottom: 16,
@@ -526,27 +612,51 @@ const s = StyleSheet.create({
   giftIcon: { width: 40, height: 40, borderRadius: 12, backgroundColor: 'rgba(212,168,67,0.18)', alignItems: 'center', justifyContent: 'center' },
   giftTitle: { fontSize: 14, fontFamily: FontFamily.extrabold, color: J.ink },
   giftSub: { fontSize: 12, fontFamily: FontFamily.regular, color: J.inkSoft, marginTop: 2 },
-  muteTitle: { fontSize: 14, fontFamily: FontFamily.bold, color: J.ink },
-  muteSub: { fontSize: 12, fontFamily: FontFamily.regular, color: J.inkSoft, marginTop: 2, lineHeight: 17 },
-
-  group: { marginBottom: 28 },
-  groupLabel: {
-    fontSize: 13, fontFamily: FontFamily.semibold,
-    color: Colors.textMuted, marginBottom: 4, letterSpacing: 0.2,
+  // How this card works: label on the left, the fact on the right
+  facts: {
+    backgroundColor: J.cream, borderRadius: 18,
+    paddingHorizontal: 16, marginTop: 8, marginBottom: 6,
   },
+  factRow: {
+    flexDirection: 'row', justifyContent: 'space-between', gap: 16,
+    paddingVertical: 12, borderBottomWidth: 1, borderBottomColor: J.lineSoft,
+  },
+  factRowLast: { borderBottomWidth: 0 },
+  factLabel: { fontSize: 14, fontFamily: FontFamily.regular, color: J.inkSoft },
+  factValues: { flex: 1, alignItems: 'flex-end', gap: 4 },
+  factLine: { fontSize: 14, fontFamily: FontFamily.bold, color: J.ink, textAlign: 'right' },
+  factValue: { flex: 1, fontSize: 14, fontFamily: FontFamily.bold, color: J.ink, textAlign: 'right' },
+
+  // History, grouped by card
+  group: { marginBottom: 6 },
+  groupLabel: {
+    fontSize: 11, fontFamily: FontFamily.extrabold,
+    color: Colors.textMuted, textTransform: 'uppercase', letterSpacing: 1,
+    marginTop: 16, marginBottom: 2,
+  },
+  groupLabelFirst: { marginTop: 14 },
   eventRow: {
     flexDirection: 'row', alignItems: 'center',
-    paddingVertical: 14, gap: 14,
-    borderBottomWidth: 1, borderBottomColor: Colors.borderLight,
+    paddingVertical: 10, gap: 12,
   },
   eventIcon: {
-    width: 44, height: 44, borderRadius: 22,
+    width: 38, height: 38, borderRadius: 19,
     alignItems: 'center', justifyContent: 'center', flexShrink: 0,
   },
-  eventBody: { flex: 1 },
-  eventTitle: { fontSize: 15, fontFamily: FontFamily.semibold, color: J.ink, marginBottom: 2 },
+  eventBody: { flex: 1, minWidth: 0 },
+  eventTitle: { fontSize: 15, fontFamily: FontFamily.semibold, color: J.ink, marginBottom: 1 },
   eventSub: { fontSize: 12, fontFamily: FontFamily.regular, color: J.inkSoft },
-  eventBadge: { fontSize: 17, fontFamily: FontFamily.extrabold },
+  // The line where a card was filled and a reward earned
+  filledRow: {
+    flexDirection: 'row', alignItems: 'center', gap: 12,
+    backgroundColor: 'rgba(212,168,67,0.16)', borderRadius: 14,
+    paddingVertical: 10, paddingHorizontal: 10,
+    marginHorizontal: -10, marginTop: 12,
+  },
+  filledIcon: {
+    width: 38, height: 38, borderRadius: 19, backgroundColor: Colors.gold,
+    alignItems: 'center', justifyContent: 'center', flexShrink: 0,
+  },
 
   // Empty
   emptyWrap: { alignItems: 'center', paddingVertical: 48, gap: 10 },
@@ -560,15 +670,6 @@ const s = StyleSheet.create({
   emptyBody: { fontSize: 13, fontFamily: FontFamily.regular, color: Colors.textMuted, textAlign: 'center', maxWidth: 240 },
 
   // Modals
-  modalOverlay: { flex: 1, backgroundColor: 'rgba(13,27,42,0.6)', justifyContent: 'flex-end' },
-  modalSheet: {
-    backgroundColor: Colors.surface, borderTopLeftRadius: Radius.xxl, borderTopRightRadius: Radius.xxl,
-    paddingHorizontal: Spacing.xxl, paddingBottom: 40, paddingTop: Spacing.lg,
-    alignItems: 'center', gap: Spacing.md,
-  },
-  modalHandle: { width: 40, height: 4, borderRadius: 2, backgroundColor: Colors.border, marginBottom: Spacing.sm },
-  modalTitle: { fontSize: 18, fontFamily: FontFamily.extrabold, color: Colors.text, letterSpacing: -0.3 },
-  modalSub: { fontSize: 13, fontFamily: FontFamily.regular, color: Colors.textMuted, textAlign: 'center' },
   cellRow: { flexDirection: 'row', gap: Spacing.sm, marginVertical: Spacing.sm },
   cell: {
     width: 44, height: 54, borderRadius: Radius.lg,
@@ -593,12 +694,4 @@ const s = StyleSheet.create({
   cancelBtn: { marginTop: Spacing.sm, padding: Spacing.md },
   cancelText: { fontSize: 14, fontFamily: FontFamily.semibold, color: Colors.textMuted },
 
-  rewardIconBox: { width: 64, height: 64, borderRadius: Radius.xl, backgroundColor: 'rgba(212,168,67,0.12)', alignItems: 'center', justifyContent: 'center' },
-  voucherCard: { width: '100%', borderRadius: Radius.xxl, padding: Spacing.xxl, overflow: 'hidden', ...Shadow.card },
-  voucherGloss: { position: 'absolute', top: 0, left: 0, right: 0, height: '50%', backgroundColor: 'rgba(255,255,255,0.15)', borderTopLeftRadius: Radius.xxl, borderTopRightRadius: Radius.xxl },
-  voucherFrom: { fontSize: 12, fontFamily: FontFamily.bold, color: 'rgba(255,255,255,0.7)', textTransform: 'uppercase', letterSpacing: 1, marginBottom: Spacing.sm },
-  voucherReward: { fontSize: 26, fontFamily: FontFamily.extrabold, color: '#fff', marginBottom: Spacing.sm, letterSpacing: -0.5 },
-  voucherExpiry: { fontSize: 12, fontFamily: FontFamily.regular, color: 'rgba(255,255,255,0.7)' },
-  doneBtn: { width: '100%', backgroundColor: J.teal, borderRadius: 22, padding: Spacing.lg, alignItems: 'center' },
-  doneBtnText: { fontSize: 15, fontFamily: FontFamily.bold, color: '#fff' },
 });
