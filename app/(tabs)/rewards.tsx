@@ -208,7 +208,11 @@ export default function RewardsScreen() {
           {giftRows.map(g => g.is_mine ? (
             <TouchableOpacity key={g.id} style={[s.giftTile, { backgroundColor: g.card_color }]} onPress={() => router.push(`/gift/${g.id}`)} activeOpacity={0.9}>
               <View style={s.giftLogo}>
-                <Text style={[s.giftLogoText, { color: g.card_color }]}>{g.business_name.slice(0, 2).toUpperCase()}</Text>
+                {g.logo_url ? (
+                  <Image source={{ uri: g.logo_url }} style={s.giftLogoImg} contentFit="contain" transition={150} cachePolicy="memory-disk" />
+                ) : (
+                  <Text style={[s.giftLogoText, { color: g.card_color }]}>{g.business_name.slice(0, 2).toUpperCase()}</Text>
+                )}
               </View>
               <View style={{ flex: 1, minWidth: 0 }}>
                 <Text style={s.giftName} numberOfLines={1}>{g.business_name}</Text>
@@ -635,7 +639,8 @@ const s = StyleSheet.create({
     flexDirection: 'row', alignItems: 'center', gap: 12,
     borderRadius: 18, padding: 14, marginBottom: 10, ...Shadow.md,
   },
-  giftLogo: { width: 42, height: 42, borderRadius: 12, backgroundColor: J.cream, alignItems: 'center', justifyContent: 'center' },
+  giftLogo: { width: 42, height: 42, borderRadius: 12, backgroundColor: '#fff', alignItems: 'center', justifyContent: 'center', overflow: 'hidden' },
+  giftLogoImg: { width: '100%', height: '100%' },
   giftLogoText: { fontSize: 14, fontFamily: FontFamily.extrabold },
   giftName: { fontSize: 15, fontFamily: FontFamily.extrabold, color: '#fff' },
   giftSub: { fontSize: 12, fontFamily: FontFamily.medium, color: 'rgba(255,255,255,0.7)', marginTop: 1 },

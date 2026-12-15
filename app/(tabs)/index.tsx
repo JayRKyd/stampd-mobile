@@ -8,7 +8,6 @@ import {
   Clipboard,
   Dimensions,
   Platform,
-  StatusBar,
   NativeSyntheticEvent,
   NativeScrollEvent,
 } from 'react-native';
@@ -170,10 +169,13 @@ export default function HomeScreen() {
             });
           Promise.all([measure(pinWrapRef), measure(toggleRef), measure(rootRef)]).then(([pinRaw, toggleRaw, rootRect]) => {
             if (cancelled) return;
-            // Android's measureInWindow excludes the status bar even in
-            // edge-to-edge mode, while the spotlight modal (statusBarTranslucent)
-            // spans the real screen — shift every rect down to compensate.
-            const yOffset = Platform.OS === 'android' ? (StatusBar.currentHeight ?? 0) : 0;
+            // The spotlight modal spans the real screen, but on Android
+            // measureInWindow leaves out the status bar area. This screen's
+            // root starts at the very top of the screen, so however far above
+            // zero it measures is exactly how much every rect has to move
+            // down. (StatusBar.currentHeight is not that amount on phones
+            // with a camera cut-out, which put the spotlight too high.)
+            const yOffset = rootRect ? -rootRect.y : (Platform.OS === 'android' ? insets.top : 0);
             const shift = (r: CoachStep['rect'] | null) =>
               r ? { ...r, y: r.y + yOffset } : null;
             const isIOS = Platform.OS === 'ios';

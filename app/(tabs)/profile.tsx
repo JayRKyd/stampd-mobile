@@ -205,10 +205,11 @@ export default function ProfileScreen() {
     <View style={s.root}>
       {/* Teal header */}
       <View style={[s.header, { paddingTop: insets.top + 12 }]}>
+        {/* The name gets the full width: sharing its line with the "since" pill cut it short on Android */}
+        <Text style={s.headerEyebrow}>Your account</Text>
+        <Text style={s.headerTitle} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.7}>{fullName || 'Profile'}</Text>
         <View style={s.headerRow}>
           <View style={{ flex: 1, minWidth: 0 }}>
-            <Text style={s.headerEyebrow}>Your account</Text>
-            <Text style={s.headerTitle} numberOfLines={1}>{fullName || 'Profile'}</Text>
             {totals && (
               <Text style={s.headerTotals}>
                 <Text style={s.headerTotalsNum}>{totals.stamps}</Text> {plural(totals.stamps, 'stamp', 'stamps')}
@@ -516,8 +517,8 @@ const s = StyleSheet.create({
 
   // Header
   header: { backgroundColor: J.teal, paddingHorizontal: 20, paddingBottom: 20 },
-  headerRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-end', gap: 12 },
-  headerTotals: { fontSize: 13, fontFamily: FontFamily.regular, color: 'rgba(255,255,255,0.8)', marginTop: 6 },
+  headerRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 12, marginTop: 6 },
+  headerTotals: { fontSize: 13, fontFamily: FontFamily.regular, color: 'rgba(255,255,255,0.8)' },
   headerTotalsNum: { fontFamily: FontFamily.extrabold, color: '#fff' },
   sincePill: {
     borderRadius: 13, paddingHorizontal: 11, paddingVertical: 5, marginBottom: 2,
